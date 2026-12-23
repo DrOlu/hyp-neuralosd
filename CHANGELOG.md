@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.2] - 2026-12-23
+
+- Docs and comments refer to the renamed audit plugin `hyp.audit-trail` (was `olu.audit-trail`).
+
 ## [0.3.1] - 2026-12-23
 
 - Audit path moved with the rename: `~/.config/pi/hyp-audit/events.jsonl` (a symlink keeps `olu-audit` working);

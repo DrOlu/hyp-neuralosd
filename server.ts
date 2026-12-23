@@ -1,6 +1,6 @@
 // The instance kind on the server: HTTP calls to the neuralOSd /v1 API (one `neuralosd serve` for many instances).
 // The API key comes from NEURALOSD_API_KEY (or NEURALOSD_API_TOKEN); a loopback serve may run without one.
-// Every ask — verified answer or refusal — appends one line to the shared audit trail (the record.py / olu.audit-trail
+// Every ask — verified answer or refusal — appends one line to the shared audit trail (the record.py / hyp.audit-trail
 // hash-chained events.jsonl; OLU_AUDIT_EVENTS overrides the path; best-effort, never fails the ask).
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -28,7 +28,7 @@ function auditPath(): string {
 	return process.env.OLU_AUDIT_EVENTS ?? join(homedir(), ".config", "pi", "hyp-audit", "events.jsonl");
 }
 
-/** sha256 over prev + the entry's fields — the `record.py` / `olu.audit-trail` formula. */
+/** sha256 over prev + the entry's fields — the `record.py` / `hyp.audit-trail` formula. */
 function hashOf(
 	prev: string,
 	e: { seq: number; at: number; actor: string; action: string; subject: string; detail: string },
