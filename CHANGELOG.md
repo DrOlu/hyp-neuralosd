@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0] - 2026-12-23
+
+- **MCP bridge** (`neuralosd-bridge`, bin/neuralosd-bridge.mjs): one stdio MCP server in front of a `neuralosd serve`
+  with 4 tools taking an `instance` argument — `ask`, `catalog`, `describe`, `health` — instead of one MCP server per
+  instance (bridge test over stdio JSON-RPC against a fake /v1 engine).
+- npm package metadata: `bin`, `files`, `keywords`, description; published as `olu-neuralosd`.
+
 ## [0.1.0] - 2026-12-23
 
 - `olu.neuralosd.instance` kind (state url/label), server facet: health, catalog, describe, query (verified answer or

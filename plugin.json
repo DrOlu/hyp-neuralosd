@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "olu.neuralosd",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"title": "neuralOSd",
-	"description": "Verified answers from neuralOSd instances as first-class Pi Roam things: ask, catalog, health — a receipt or an explicit refusal."
+	"description": "Verified answers from neuralOSd instances as first-class Pi Roam things: ask, catalog, health \u2014 a receipt or an explicit refusal."
 }

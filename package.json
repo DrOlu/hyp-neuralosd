@@ -1,10 +1,33 @@
 {
 	"name": "olu-neuralosd",
-	"version": "0.1.0",
+	"version": "0.2.0",
+	"description": "Pi Roam plugin + MCP bridge for neuralOSd: verified answers with receipts or explicit refusals",
+	"keywords": [
+		"pi-roam",
+		"pi-roam-plugin",
+		"neuralosd",
+		"mcp",
+		"verified-answers",
+		"bridge"
+	],
 	"type": "module",
 	"exports": {
 		"./contract": "./contract.ts"
 	},
+	"bin": {
+		"neuralosd-bridge": "bin/neuralosd-bridge.mjs"
+	},
+	"files": [
+		"bin",
+		"plugin.json",
+		"plugin.ts",
+		"contract.ts",
+		"server.ts",
+		"web.tsx",
+		"messages.ts",
+		"README.md",
+		"CHANGELOG.md"
+	],
 	"engines": {
 		"node": ">=26.15.1"
 	},
