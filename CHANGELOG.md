@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.4] - 2026-12-23
+
+- **Probe-name questions**: when `/ask` refuses and the question is exactly a probe's `name` from `/menu`
+  (trimmed, case-insensitive; spaces and underscores alike), the plugin re-asks once with that probe's first
+  trigger. Anything else keeps the single `/ask` and its refusal; the audit line keeps the original question.
+- **Catalog triggers**: the Catalog tab shows a probe's first five trigger phrases under its line (`Ask: “…”`).
+
 ## [0.3.3] - 2026-12-23
 
 - **Make form**: `thingPage` registers a make step (`InstanceMake` in `web.tsx`): URL and Label fields, prefilled from

@@ -36,7 +36,18 @@ beforeEach(async () => {
 					label: () => label.watch(self),
 					health: async () => ({ ok: true, ready: true, degraded: false, probes: 2 }),
 					catalog: async () => [
-						{ name: "count_records", description: "Counts the records." },
+						{
+							name: "count_records",
+							description: "Counts the records.",
+							triggers: [
+								"count the records",
+								"how many records",
+								"record count",
+								"number of records",
+								"total records",
+								"the sixth trigger",
+							],
+						},
 						{ name: "peek", description: "Shows the first records." },
 					],
 					describe: async () => ({}),
@@ -87,6 +98,16 @@ it("lists the probe menu on the Catalog tab", async () => {
 	await page.user.click(await page.screen.findByRole("button", { name: "Catalog" }));
 	await page.screen.findByText(/count_records — Counts the records\./);
 	await page.screen.findByText(/peek — Shows the first records\./);
+	assert.deepEqual(page.errors, []);
+});
+
+it("shows a probe's first five triggers under its line and hides the line when it has none", async () => {
+	await page.user.click(await page.screen.findByRole("button", { name: "Catalog" }));
+	await page.screen.findByText(
+		"Ask: \u201ccount the records\u201d, \u201chow many records\u201d, \u201crecord count\u201d, \u201cnumber of records\u201d, \u201ctotal records\u201d",
+	);
+	assert.equal(page.screen.queryByText(/the sixth trigger/) === null, true);
+	assert.equal(document.querySelectorAll("[data-catalog-triggers]").length, 1);
 	assert.deepEqual(page.errors, []);
 });
 

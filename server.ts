@@ -66,6 +66,14 @@ function appendAudit(action: string, subject: string, detail: string, actor: str
 	}
 }
 
+/** A probe-name key: trimmed, lower-case, underscores and runs of spaces alike (endpoint_status = endpoint status). */
+function probeKey(s: string): string {
+	return s
+		.trim()
+		.toLowerCase()
+		.replace(/[\s_]+/g, " ");
+}
+
 async function call(url: string, init: RequestInit = {}): Promise<{ status: number; body: Json }> {
 	const key = process.env.NEURALOSD_API_KEY ?? process.env.NEURALOSD_API_TOKEN ?? "";
 	const headers: Record<string, string> = {
@@ -132,8 +140,26 @@ export default defineFacet((host) => {
 					return body.probe ?? body;
 				},
 				query: async ({ question }) => {
-					const res = await post("/ask", { question });
-					const b = res.body;
+					let res = await post("/ask", { question });
+					let b = res.body;
+					// The menu names probes in snake_case, but the router matches trigger phrases, not names:
+					// a question that is exactly a probe's name is re-asked with that probe's first trigger.
+					if (res.status === 422 || (b.ok === false && b.code === "refused")) {
+						const key = probeKey(question);
+						const menuRes = await get("/menu");
+						const menu = Array.isArray(menuRes.body.menu)
+							? (menuRes.body.menu as Array<{ name?: unknown; triggers?: unknown }>)
+							: [];
+						const hit = menu.find((p) => typeof p.name === "string" && probeKey(p.name) === key);
+						const trigger =
+							hit && Array.isArray(hit.triggers) && typeof hit.triggers[0] === "string"
+								? (hit.triggers[0] as string)
+								: undefined;
+						if (trigger !== undefined) {
+							res = await post("/ask", { question: trigger });
+							b = res.body;
+						}
+					}
 					if (res.status === 422 || (b.ok === false && b.code === "refused")) {
 						const refusalReason = String(b.refusal_reason ?? "refused");
 						appendAudit("neuralosd.ask", instanceName(), `${question} -> refused (${refusalReason})`, actor());

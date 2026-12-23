@@ -177,9 +177,17 @@ function InstanceScreen({ held }: ThingViewProps<typeof InstanceKind, ["label", 
 					<Text>{t("catalogEmpty")}</Text>
 				) : (
 					catalog.map((p, i) => (
-						<Text key={p.name ?? i} data-catalog-probe={p.name}>
-							{`${p.name ?? "?"} — ${p.description ?? ""}`}
-						</Text>
+						<Stack key={p.name ?? i} gap="small">
+							<Text data-catalog-probe={p.name}>{`${p.name ?? "?"} — ${p.description ?? ""}`}</Text>
+							{Array.isArray(p.triggers) && p.triggers.length > 0 && (
+								<Text data-catalog-triggers>
+									{`${t("catalogAsk")} ${p.triggers
+										.slice(0, 5)
+										.map((x) => `\u201c${x}\u201d`)
+										.join(", ")}`}
+								</Text>
+							)}
+						</Stack>
 					))
 				))}
 			<ErrorLine text={action.error} />

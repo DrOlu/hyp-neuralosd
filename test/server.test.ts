@@ -19,10 +19,12 @@ let k: KindServer<typeof InstanceKind>;
 let engine: Server;
 let base = "";
 let auditFile = "";
+let askCalls: string[] = [];
 
 beforeEach(async () => {
 	auditFile = join(mkdtempSync(join(tmpdir(), "nosd-audit-")), "events.jsonl");
 	process.env.OLU_AUDIT_EVENTS = auditFile;
+	askCalls = [];
 	engine = createServer((req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
 		const send = (code: number, body: unknown) => {
@@ -30,9 +32,24 @@ beforeEach(async () => {
 			res.end(JSON.stringify(body));
 		};
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/health")
-			return send(200, { ok: true, ready: true, degraded: false, instance: "demo", probes: 2 });
+			return send(200, { ok: true, ready: true, degraded: false, instance: "demo", probes: 3 });
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/menu")
-			return send(200, { ok: true, menu: [{ name: "count_records" }, { name: "peek" }] });
+			return send(200, {
+				ok: true,
+				menu: [
+					{
+						name: "count_records",
+						description: "Counts the records.",
+						triggers: ["how many records are there", "count the records"],
+					},
+					{ name: "peek", description: "Shows the first records." },
+					{
+						name: "endpoint_status",
+						description: "Endpoint status.",
+						triggers: ["endpoint link status", "is the endpoint up"],
+					},
+				],
+			});
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/menu/count_records")
 			return send(200, { ok: true, probe: { name: "count_records", description: "Counts the records." } });
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/requests/req_1/envelope")
@@ -47,6 +64,18 @@ beforeEach(async () => {
 					verification: { level: "execution", executed: true, results_gate: "passed" },
 				},
 			});
+		if (req.method === "GET" && url.pathname === "/v1/instances/demo/requests/req_2/envelope")
+			return send(200, {
+				ok: true,
+				request_id: "req_2",
+				envelope: {
+					probe: "endpoint_status",
+					mode: "deterministic",
+					results: [{ status: "UP" }],
+					latency_ms: 17,
+					verification: { level: "execution", executed: true, results_gate: "passed" },
+				},
+			});
 		if (req.method === "POST" && url.pathname === "/v1/instances/demo/ask") {
 			let raw = "";
 			req.on("data", (c) => {
@@ -54,7 +83,12 @@ beforeEach(async () => {
 			});
 			req.on("end", () => {
 				const q = String((JSON.parse(raw === "" ? "{}" : raw) as { question?: string }).question ?? "");
-				if (q.includes("swallow"))
+				askCalls.push(q);
+				const key = q
+					.trim()
+					.toLowerCase()
+					.replace(/[\s_]+/g, " ");
+				if (key === "endpoint status")
 					return send(422, {
 						ok: false,
 						code: "refused",
@@ -63,15 +97,34 @@ beforeEach(async () => {
 						refusal_reason: "no_probe_matches",
 						message: "refused (no_probe_matches): the menu cannot answer this confidently",
 					});
-				return send(200, {
-					ok: true,
-					request_id: "req_1",
+				if (q === "endpoint link status")
+					return send(200, {
+						ok: true,
+						request_id: "req_2",
+						instance: "demo",
+						probe: "endpoint_status",
+						mode: "deterministic",
+						results: [{ status: "UP" }],
+						duration_ms: 15.2,
+					});
+				if (q === "how many records are there" || q === "count the records")
+					return send(200, {
+						ok: true,
+						request_id: "req_1",
+						instance: "demo",
+						probe: "count_records",
+						mode: "deterministic",
+						refusal_reason: null,
+						results: [{ count: 42 }],
+						duration_ms: 12.3,
+					});
+				return send(422, {
+					ok: false,
+					code: "refused",
+					request_id: "req_r",
 					instance: "demo",
-					probe: "count_records",
-					mode: "deterministic",
-					refusal_reason: null,
-					results: [{ count: 42 }],
-					duration_ms: 12.3,
+					refusal_reason: "no_probe_matches",
+					message: "refused (no_probe_matches): the menu cannot answer this confidently",
 				});
 			});
 			return;
@@ -100,9 +153,9 @@ it("reads health, catalog and describe, and asks a question (Participant: ask ti
 		const h = await ref.health!({}, ctx);
 		assert.equal(h.ok, true);
 		assert.equal(h.ready, true);
-		assert.equal(h.probes, 2);
+		assert.equal(h.probes, 3);
 		const menu = await ref.catalog!({}, ctx);
-		assert.equal(Array.isArray(menu) ? menu.length : -1, 2);
+		assert.equal(Array.isArray(menu) ? menu.length : -1, 3);
 		const p = await ref.describe!({ probe: "count_records" }, ctx);
 		assert.equal((p as { name?: string }).name, "count_records");
 		const a = await ref.query!({ question: "how many records are there" }, ctx);
@@ -125,6 +178,64 @@ it("returns a refusal as a result, not an error", async () => {
 		assert.equal(a.refusalReason, "no_probe_matches");
 		assert.equal(a.probe, undefined);
 	});
+});
+
+it("re-asks a question that is exactly a probe's name with that probe's first trigger", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	askCalls = [];
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		const a = await ref.query!({ question: "endpoint_status" }, ctx);
+		assert.equal(a.mode, "deterministic");
+		assert.equal(a.probe, "endpoint_status");
+		assert.equal(a.resultsGate, "passed");
+		assert.deepEqual(a.results, [{ status: "UP" }]);
+		assert.equal(a.durationMs, 17);
+	});
+	assert.deepEqual(askCalls, ["endpoint_status", "endpoint link status"]);
+	const entry = JSON.parse(readFileSync(auditFile, "utf8").trim()) as { detail: string };
+	assert.match(entry.detail, /^endpoint_status -> probe endpoint_status, results_gate passed$/);
+});
+
+it("treats a probe name written with spaces like its snake_case name", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	askCalls = [];
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		const a = await ref.query!({ question: "  Endpoint Status " }, ctx);
+		assert.equal(a.mode, "deterministic");
+		assert.equal(a.probe, "endpoint_status");
+	});
+	assert.deepEqual(askCalls, ["  Endpoint Status ", "endpoint link status"]);
+});
+
+it("refuses a non-probe-name question after one /ask, with no re-ask", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	askCalls = [];
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		const a = await ref.query!({ question: "what is the weather" }, ctx);
+		assert.equal(a.mode, "refused");
+		assert.equal(a.refusalReason, "no_probe_matches");
+	});
+	assert.deepEqual(askCalls, ["what is the weather"]);
+});
+
+it("keeps the original refusal when a probe-name question matches no probe in the menu", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	askCalls = [];
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		const a = await ref.query!({ question: "ghost_probe" }, ctx);
+		assert.equal(a.mode, "refused");
+		assert.equal(a.resultsGate, "refused");
+		assert.equal(a.refusalReason, "no_probe_matches");
+	});
+	assert.deepEqual(askCalls, ["ghost_probe"]);
 });
 
 it("lets a Viewer read health, catalog and describe, not ask", async () => {
