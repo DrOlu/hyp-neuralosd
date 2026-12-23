@@ -1,0 +1,100 @@
+// The instance's view on page stand-ins (/v1/testing/page): the label, endpoint and health chip; asking shows the
+// verified-answer card (probe · results gate · latency · results); a refusal shows its reason; the Catalog tab lists the
+// probes; with Read alone the ask form is gone.
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, it } from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { ids } from "@earendil-works/pi-roam/v1/testing";
+import { type PageStandIns, pageStandIns, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
+import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
+import { waitFor } from "@testing-library/dom";
+import { InstanceKind, InstanceView } from "../contract.ts";
+import web from "../web.tsx";
+
+const pi = ids.workspace("pi");
+const inst = ids.thing("i1", InstanceKind);
+
+function Page() {
+	return <PageView current page={usePageView()} />;
+}
+
+let page: PageStandIns;
+beforeEach(async () => {
+	const url = standInValue<string>("http://127.0.0.1:18701/v1/instances/demo");
+	const label = standInValue<string>("demo");
+	page = await pageStandIns(
+		{
+			tree: {
+				workspace: pi,
+				kind: ids.kind("pi.things.pi"),
+				name: "Root",
+				things: [{ thing: inst, kind: InstanceKind.name, name: "demo", ticks: ["read", "ask"] }],
+			},
+			serve: [
+				standIn(InstanceKind, ({ self }) => ({
+					url: () => url.watch(self),
+					label: () => label.watch(self),
+					health: async () => ({ ok: true, ready: true, degraded: false, probes: 2 }),
+					catalog: async () => [
+						{ name: "count_records", description: "Counts the records." },
+						{ name: "peek", description: "Shows the first records." },
+					],
+					describe: async () => ({}),
+					query: async ({ question }: { question: string }) =>
+						question.includes("swallow")
+							? { mode: "refused", resultsGate: "refused", refusalReason: "no_probe_matches" }
+							: {
+									mode: "deterministic",
+									probe: "count_records",
+									resultsGate: "passed",
+									durationMs: 21,
+									results: [{ count: 42 }],
+								},
+				})),
+			],
+			builtIns: ["things", "transcript", "mentions", "preferences"],
+			facets: [{ name: "olu.neuralosd", facet: web }],
+			address: `/w/${pi}/t/${inst}?view=${InstanceView}`,
+		},
+		context,
+	);
+	page.render(<Page />);
+});
+afterEach(() => page.close(context));
+
+it("shows the label, endpoint and health chip, and asks a question for the answer card", async () => {
+	await page.screen.findByText("demo");
+	await page.screen.findByText(/18701/);
+	await page.screen.findByText(/ready · 2 probes/);
+	const input = await page.screen.findByPlaceholderText("Ask a question…");
+	await page.user.type(input, "how many records are there");
+	await page.user.click(await page.screen.findByRole("button", { name: "Ask" }));
+	await page.screen.findByText("Probe: count_records");
+	await page.screen.findByText("Results gate: passed");
+	await page.screen.findByText("Latency: 21 ms");
+	assert.deepEqual(page.errors, []);
+});
+
+it("shows a refusal with its reason, not an error", async () => {
+	const input = await page.screen.findByPlaceholderText("Ask a question…");
+	await page.user.type(input, "what is the airspeed of an unladen swallow");
+	await page.user.click(await page.screen.findByRole("button", { name: "Ask" }));
+	await page.screen.findByText("Refused — no_probe_matches");
+	assert.deepEqual(page.errors, []);
+});
+
+it("lists the probe menu on the Catalog tab", async () => {
+	await page.user.click(await page.screen.findByRole("button", { name: "Catalog" }));
+	await page.screen.findByText(/count_records — Counts the records\./);
+	await page.screen.findByText(/peek — Shows the first records\./);
+	assert.deepEqual(page.errors, []);
+});
+
+it("with Read alone, shows the catalog but no ask form", async () => {
+	page.behavior.setTicks(inst, ["read"]);
+	await page.screen.findByText("You can read this instance but not ask it.");
+	await waitFor(() => assert.ok(page.screen.queryByPlaceholderText("Ask a question…") === null));
+	await page.user.click(await page.screen.findByRole("button", { name: "Catalog" }));
+	await page.screen.findByText(/count_records — Counts the records\./);
+	assert.deepEqual(page.errors, []);
+});

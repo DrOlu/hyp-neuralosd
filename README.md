@@ -1,0 +1,50 @@
+# neuralOSd
+
+A Pi Roam plugin: every neuralOSd instance as a first-class thing — ask it, see the probe menu, get a verified answer with a receipt or an explicit refusal.
+
+## What it gives you
+
+- **`olu.neuralosd.instance`** — a thing per neuralOSd instance: state `{ url, label }` (`url` = the instance's HTTP API base, e.g. `http://127.0.0.1:18701/v1/instances/enron`).
+- **Server methods** (plain HTTP to `neuralosd serve`'s /v1 API):
+  - `health()` → `{ ok, ready, degraded, probes }`
+  - `catalog()` → the probe menu
+  - `describe({ probe })` → one menu entry
+  - `query({ question })` → POST `/ask`: a verified answer (`probe`, `resultsGate`, `durationMs`, `results`) **or** an explicit refusal — `{ mode: "refused", resultsGate: "refused", refusalReason }` returned as a result, never thrown
+- **Ticks**: `read` (Viewer) — health, catalog, describe; `ask` (Participant) — query.
+- **Ask view**: label, endpoint, a health chip (`ready · 25 probes`), a **Question** tab (text box → the answer card: `Probe`, `Results gate`, `Latency`, collapsible results; or **Refused — <reason>**) and a **Catalog** tab (the probe menu). Read alone hides the ask form but still shows health and the menu.
+- **Audit**: every ask — verified answer or refusal — appends one line to the shared hash-chained audit trail
+  (`~/.config/pi/olu-audit/events.jsonl`, the `record.py` / `olu.audit-trail` format and formula; `OLU_AUDIT_EVENTS` overrides the path). Best-effort: an audit write never fails an ask.
+
+## Quickstart
+
+1. **Engine** — one `neuralosd serve` process with the rich /v1 API (repeat `--instance-dir` per instance):
+   ```sh
+   npx neuralosd install            # or use your neuralosd / neuralosd.exe
+   neuralosd serve \
+     --instance-dir ~/neuralos-instances/enron \
+     --instance-dir ~/neuralos-instances/chinook \
+     --port 18701 --api-key <key>
+   ```
+   Give the Pi Roam server the key: export `NEURALOSD_API_KEY=<key>` (with no `--api-key` the serve uses the lab key
+   `neuralosd`). Don't use `--instances-dir` here: that is the legacy multi-instance server with a different, minimal API.
+2. **Plugin** — in this repo folder: `pi-roam plugin install .` (or `git:github.com/DrOlu/pi-roam-neuralosd@v0.1.0`).
+3. **An instance thing** — make one of kind `olu.neuralosd.instance` with input
+   `{ "url": "http://127.0.0.1:18701/v1/instances/enron", "label": "enron" }`.
+4. Open its page, type a question, press **Ask**.
+
+## Develop
+
+```sh
+npm install --ignore-scripts && npm run format && npm run check && npm test && npm run test:page
+```
+
+Live check against a real engine (skipped otherwise):
+
+```sh
+NEURALOSD_API_KEY=neuralosd NEURALOSD_LIVE_URL=http://127.0.0.1:18701/v1/instances/enron npm test
+```
+
+## Layout
+
+`plugin.json` · `plugin.ts` (names) · `contract.ts` (kind, methods, ticks) · `server.ts` (HTTP to /v1 + audit line) ·
+`web.tsx` (the Ask view) · `messages.ts` (en/de) · `test/` (server, page, live).

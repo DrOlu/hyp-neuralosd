@@ -1,0 +1,187 @@
+// The instance kind on the server: ask / health / catalog / describe go to the neuralOSd /v1 API (a fake engine here);
+// a refusal is a result, not an error; a Viewer reads but cannot ask; an unreachable engine is an error.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { type KindServer, kindServer } from "@earendil-works/pi-roam/v1/testing";
+import { InstanceKind } from "../contract.ts";
+import { neuralosdPlugin } from "../plugin.ts";
+import instanceServer from "../server.ts";
+
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+let k: KindServer<typeof InstanceKind>;
+let engine: Server;
+let base = "";
+let auditFile = "";
+
+beforeEach(async () => {
+	auditFile = join(mkdtempSync(join(tmpdir(), "nosd-audit-")), "events.jsonl");
+	process.env.OLU_AUDIT_EVENTS = auditFile;
+	engine = createServer((req, res) => {
+		const url = new URL(req.url ?? "/", "http://127.0.0.1");
+		const send = (code: number, body: unknown) => {
+			res.writeHead(code, { "Content-Type": "application/json" });
+			res.end(JSON.stringify(body));
+		};
+		if (req.method === "GET" && url.pathname === "/v1/instances/demo/health")
+			return send(200, { ok: true, ready: true, degraded: false, instance: "demo", probes: 2 });
+		if (req.method === "GET" && url.pathname === "/v1/instances/demo/menu")
+			return send(200, { ok: true, menu: [{ name: "count_records" }, { name: "peek" }] });
+		if (req.method === "GET" && url.pathname === "/v1/instances/demo/menu/count_records")
+			return send(200, { ok: true, probe: { name: "count_records", description: "Counts the records." } });
+		if (req.method === "GET" && url.pathname === "/v1/instances/demo/requests/req_1/envelope")
+			return send(200, {
+				ok: true,
+				request_id: "req_1",
+				envelope: {
+					probe: "count_records",
+					mode: "deterministic",
+					results: [{ count: 42 }],
+					latency_ms: 21,
+					verification: { level: "execution", executed: true, results_gate: "passed" },
+				},
+			});
+		if (req.method === "POST" && url.pathname === "/v1/instances/demo/ask") {
+			let raw = "";
+			req.on("data", (c) => {
+				raw += c;
+			});
+			req.on("end", () => {
+				const q = String((JSON.parse(raw === "" ? "{}" : raw) as { question?: string }).question ?? "");
+				if (q.includes("swallow"))
+					return send(422, {
+						ok: false,
+						code: "refused",
+						request_id: "req_r",
+						instance: "demo",
+						refusal_reason: "no_probe_matches",
+						message: "refused (no_probe_matches): the menu cannot answer this confidently",
+					});
+				return send(200, {
+					ok: true,
+					request_id: "req_1",
+					instance: "demo",
+					probe: "count_records",
+					mode: "deterministic",
+					refusal_reason: null,
+					results: [{ count: 42 }],
+					duration_ms: 12.3,
+				});
+			});
+			return;
+		}
+		send(404, { ok: false, error: "not found" });
+	});
+	await new Promise<void>((resolve) => engine.listen(0, "127.0.0.1", resolve));
+	const addr = engine.address();
+	const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+	base = `http://127.0.0.1:${port}/v1/instances/demo`;
+	k = await kindServer({ name: neuralosdPlugin.name, root: ROOT, server: instanceServer }, InstanceKind, context);
+});
+afterEach(async () => {
+	delete process.env.OLU_AUDIT_EVENTS;
+	k.close();
+	await new Promise<void>((resolve) => engine.close(() => resolve()));
+});
+
+it("reads health, catalog and describe, and asks a question (Participant: ask tick)", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		assert.equal(ref.label!.value, "Demo");
+		assert.equal(ref.url!.value, base);
+		const h = await ref.health!({}, ctx);
+		assert.equal(h.ok, true);
+		assert.equal(h.ready, true);
+		assert.equal(h.probes, 2);
+		const menu = await ref.catalog!({}, ctx);
+		assert.equal(Array.isArray(menu) ? menu.length : -1, 2);
+		const p = await ref.describe!({ probe: "count_records" }, ctx);
+		assert.equal((p as { name?: string }).name, "count_records");
+		const a = await ref.query!({ question: "how many records are there" }, ctx);
+		assert.equal(a.probe, "count_records");
+		assert.equal(a.mode, "deterministic");
+		assert.equal(a.resultsGate, "passed");
+		assert.equal(a.durationMs, 21);
+		assert.deepEqual(a.results, [{ count: 42 }]);
+	});
+});
+
+it("returns a refusal as a result, not an error", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		const a = await ref.query!({ question: "what is the airspeed velocity of an unladen swallow?" }, ctx);
+		assert.equal(a.mode, "refused");
+		assert.equal(a.resultsGate, "refused");
+		assert.equal(a.refusalReason, "no_probe_matches");
+		assert.equal(a.probe, undefined);
+	});
+});
+
+it("lets a Viewer read health, catalog and describe, not ask", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "viewer");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		assert.equal(ref.query, undefined);
+		const h = await ref.health!({}, ctx);
+		assert.equal(h.ok, true);
+	});
+});
+
+it("reports an unreachable engine as an error", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "dead", { url: "http://127.0.0.1:1/v1/instances/demo", label: "Dead" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		await assert.rejects(() => ref.health!({}, ctx), /neuralOSd/);
+	});
+});
+
+it("appends one hash-chained line per ask to the audit trail", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		await ref.query!({ question: "how many records are there" }, ctx);
+		await ref.query!({ question: "what is the airspeed velocity of an unladen swallow?" }, ctx);
+	});
+	const lines = readFileSync(auditFile, "utf8")
+		.split("\n")
+		.filter((l) => l.trim() !== "");
+	assert.equal(lines.length, 2);
+	type Entry = {
+		seq: number;
+		at: number;
+		actor: string;
+		action: string;
+		subject: string;
+		detail: string;
+		prev: string;
+		hash: string;
+	};
+	const e1 = JSON.parse(lines[0] ?? "{}") as Entry;
+	const e2 = JSON.parse(lines[1] ?? "{}") as Entry;
+	const sha = (prev: string, e: Entry) =>
+		createHash("sha256").update([prev, e.seq, e.at, e.actor, e.action, e.subject, e.detail].join("\n")).digest("hex");
+	assert.equal(e1.seq, 1);
+	assert.equal(e1.prev, "0".repeat(64));
+	assert.equal(e1.action, "neuralosd.ask");
+	assert.equal(e1.subject, "demo");
+	assert.equal(e1.actor, "person");
+	assert.match(e1.detail, /how many records are there -> probe count_records, results_gate passed/);
+	assert.equal(e1.hash, sha(e1.prev, e1));
+	assert.equal(e2.seq, 2);
+	assert.equal(e2.prev, e1.hash);
+	assert.match(e2.detail, /refused \(no_probe_matches\)/);
+	assert.equal(e2.hash, sha(e2.prev, e2));
+});
