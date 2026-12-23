@@ -25,7 +25,7 @@ type Json = Record<string, unknown>;
 const GENESIS = "0".repeat(64);
 
 function auditPath(): string {
-	return process.env.OLU_AUDIT_EVENTS ?? join(homedir(), ".config", "pi", "olu-audit", "events.jsonl");
+	return process.env.OLU_AUDIT_EVENTS ?? join(homedir(), ".config", "pi", "hyp-audit", "events.jsonl");
 }
 
 /** sha256 over prev + the entry's fields — the `record.py` / `olu.audit-trail` formula. */

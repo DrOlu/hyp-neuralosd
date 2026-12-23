@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.1] - 2026-12-23
+
+- Audit path moved with the rename: `~/.config/pi/hyp-audit/events.jsonl` (a symlink keeps `olu-audit` working);
+  README LaunchAgent label `com.hyp.neuralosd-serve`.
+
 ## [0.3.0] - 2026-12-23
 
 - **Renamed**: plugin name `hyp.neuralosd` (was `olu.neuralosd`), npm package `hyp-neuralosd` (was `olu-neuralosd`).

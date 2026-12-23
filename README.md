@@ -13,7 +13,7 @@ A Pi Roam plugin: every neuralOSd instance as a first-class thing — ask it, se
 - **Ticks**: `read` (Viewer) — health, catalog, describe; `ask` (Participant) — query.
 - **Ask view**: label, endpoint, a health chip (`ready · 25 probes`), a **Question** tab (text box → the answer card: `Probe`, `Results gate`, `Latency`, collapsible results; or **Refused — <reason>**) and a **Catalog** tab (the probe menu). Read alone hides the ask form but still shows health and the menu.
 - **Audit**: every ask — verified answer or refusal — appends one line to the shared hash-chained audit trail
-  (`~/.config/pi/olu-audit/events.jsonl`, the `record.py` / `olu.audit-trail` format and formula; `OLU_AUDIT_EVENTS` overrides the path). Best-effort: an audit write never fails an ask.
+  (`~/.config/pi/hyp-audit/events.jsonl`, the `record.py` / `olu.audit-trail` format and formula; `OLU_AUDIT_EVENTS` overrides the path). Best-effort: an audit write never fails an ask.
 
 
 ## MCP bridge — one namespace, an `instance` argument
@@ -30,7 +30,7 @@ Register it once, e.g. in the machine's `~/.config/pi/mcp.json` (there `timeout`
 ```
 
 It reads `NEURALOSD_URL` (default `http://127.0.0.1:18701`) and `NEURALOSD_API_KEY` (default the lab key `neuralosd`).
-On this Mac a LaunchAgent `com.olu.neuralosd-serve` runs `neuralosd serve` on 18701 with every instance in
+On this Mac a LaunchAgent `com.hyp.neuralosd-serve` runs `neuralosd serve` on 18701 with every instance in
 `~/neuralos-instances`.
 
 ## Quickstart
