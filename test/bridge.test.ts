@@ -2,15 +2,20 @@
 // argument), ask (verified answer), ask (refusal), catalog — spoken over stdio JSON-RPC like an MCP client does.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const BRIDGE = fileURLToPath(new URL("../bin/neuralosd-bridge.mjs", import.meta.url));
 let engine: Server;
 let root = "";
+let auditFile = "";
 
 before(async () => {
+	auditFile = join(mkdtempSync(join(tmpdir(), "nosd-bridge-audit-")), "events.jsonl");
 	engine = createServer((req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
 		const send = (code: number, body: unknown) => {
@@ -20,9 +25,27 @@ before(async () => {
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/health")
 			return send(200, { ok: true, ready: true, degraded: false, instance: "demo", probes: 2 });
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/menu")
-			return send(200, { ok: true, menu: [{ name: "count_records" }, { name: "peek" }] });
+			return send(200, {
+				ok: true,
+				menu: [
+					{ name: "count_records", triggers: ["how many records are there"] },
+					{ name: "peek" },
+					{ name: "endpoint_status", triggers: ["endpoint link status"] },
+				],
+			});
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/menu/count_records")
 			return send(200, { ok: true, probe: { name: "count_records" } });
+		if (req.method === "GET" && url.pathname === "/v1/instances/demo/requests/req_2/envelope")
+			return send(200, {
+				ok: true,
+				envelope: {
+					probe: "endpoint_status",
+					mode: "deterministic",
+					results: [{ status: "UP" }],
+					latency_ms: 17,
+					verification: { results_gate: "passed" },
+				},
+			});
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/requests/req_1/envelope")
 			return send(200, {
 				ok: true,
@@ -41,6 +64,26 @@ before(async () => {
 			});
 			req.on("end", () => {
 				const q = String((JSON.parse(raw === "" ? "{}" : raw) as { question?: string }).question ?? "");
+				if (q === "endpoint_status")
+					return send(422, { ok: false, code: "refused", refusal_reason: "no_probe_matches" });
+				if (q === "endpoint link status")
+					return send(200, {
+						ok: true,
+						request_id: "req_2",
+						probe: "endpoint_status",
+						mode: "deterministic",
+						results: [{ status: "UP" }],
+						duration_ms: 15,
+					});
+				if (q === "no envelope question")
+					return send(200, {
+						ok: true,
+						request_id: "req_noenv",
+						probe: "count_records",
+						mode: "deterministic",
+						results: [{ count: 7 }],
+						duration_ms: 9,
+					});
 				if (q.includes("swallow"))
 					return send(422, { ok: false, code: "refused", refusal_reason: "no_probe_matches" });
 				return send(200, {
@@ -67,7 +110,7 @@ after(async () => {
 function rpc(requests: unknown[], expectIds: number[]): Promise<Map<number, Record<string, unknown>>> {
 	return new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, [BRIDGE], {
-			env: { ...process.env, NEURALOSD_URL: root, NEURALOSD_API_KEY: "" },
+			env: { ...process.env, NEURALOSD_URL: root, NEURALOSD_API_KEY: "", OLU_AUDIT_EVENTS: auditFile },
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		let out = "";
@@ -134,8 +177,20 @@ it("bridges initialize, tools/list, ask (answer and refusal), catalog, describe 
 				params: { name: "describe", arguments: { instance: "demo", probe: "count_records" } },
 			},
 			{ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "health", arguments: { instance: "demo" } } },
+			{
+				jsonrpc: "2.0",
+				id: 8,
+				method: "tools/call",
+				params: { name: "ask", arguments: { instance: "demo", question: "endpoint_status" } },
+			},
+			{
+				jsonrpc: "2.0",
+				id: 9,
+				method: "tools/call",
+				params: { name: "ask", arguments: { instance: "demo", question: "no envelope question" } },
+			},
 		],
-		[1, 2, 3, 4, 5, 6, 7],
+		[1, 2, 3, 4, 5, 6, 7, 8, 9],
 	);
 	const init = res.get(1) as { result: { serverInfo: { name: string }; capabilities: unknown } };
 	assert.equal(init.result.serverInfo.name, "neuralosd-bridge");
@@ -154,10 +209,21 @@ it("bridges initialize, tools/list, ask (answer and refusal), catalog, describe 
 	assert.equal(ref.result.structuredContent?.mode, "refused");
 	assert.equal(ref.result.structuredContent?.refusalReason, "no_probe_matches");
 	const cat = res.get(5) as { result: { structuredContent?: { menu: unknown[] } } };
-	assert.equal(cat.result.structuredContent?.menu.length, 2);
+	assert.equal(cat.result.structuredContent?.menu.length, 3);
 	const desc = res.get(6) as { result: { structuredContent?: { probe: { name?: string } } } };
 	assert.equal(desc.result.structuredContent?.probe.name, "count_records");
 	const h = res.get(7) as { result: { structuredContent?: { ok: boolean; probes: number } } };
 	assert.equal(h.result.structuredContent?.ok, true);
 	assert.equal(h.result.structuredContent?.probes, 2);
+	const reask = res.get(8) as { result: { structuredContent?: Record<string, unknown> } };
+	assert.equal(reask.result.structuredContent?.probe, "endpoint_status");
+	assert.equal(reask.result.structuredContent?.resultsGate, "passed");
+	const noenv = res.get(9) as { result: { structuredContent?: Record<string, unknown> } };
+	assert.equal(noenv.result.structuredContent?.resultsGate, "unknown");
+	const audit = readFileSync(auditFile, "utf8").trim().split("\n");
+	assert.equal(audit.length, 4);
+	assert.match(audit[0] ?? "", /probe count_records, results_gate passed/);
+	assert.match(audit[1] ?? "", /refused \(no_probe_matches\)/);
+	assert.match(audit[2] ?? "", /endpoint_status -> probe endpoint_status, results_gate passed/);
+	assert.match(audit[3] ?? "", /results_gate unknown/);
 });

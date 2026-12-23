@@ -146,10 +146,16 @@ export default defineFacet((host) => {
 					// a question that is exactly a probe's name is re-asked with that probe's first trigger.
 					if (res.status === 422 || (b.ok === false && b.code === "refused")) {
 						const key = probeKey(question);
-						const menuRes = await get("/menu");
-						const menu = Array.isArray(menuRes.body.menu)
-							? (menuRes.body.menu as Array<{ name?: unknown; triggers?: unknown }>)
-							: [];
+						// The lookup is best-effort: a menu that fails must keep the original refusal, not hide it behind an error.
+						let menu: Array<{ name?: unknown; triggers?: unknown }> = [];
+						try {
+							const menuRes = await get("/menu");
+							if (menuRes.status >= 200 && menuRes.status < 300 && Array.isArray(menuRes.body.menu)) {
+								menu = menuRes.body.menu as Array<{ name?: unknown; triggers?: unknown }>;
+							}
+						} catch {
+							// no menu now: keep the refusal the ask already gave
+						}
 						const hit = menu.find((p) => typeof p.name === "string" && probeKey(p.name) === key);
 						const trigger =
 							hit && Array.isArray(hit.triggers) && typeof hit.triggers[0] === "string"
@@ -175,7 +181,13 @@ export default defineFacet((host) => {
 						);
 					}
 					let results: unknown = b.results ?? null;
-					let gate = "passed";
+					// The engine's verification is the answer's receipt: without it the gate is unknown, never assumed passed.
+					let gate = "unknown";
+					const asked = b.verification;
+					if (asked !== null && typeof asked === "object") {
+						const g = (asked as Json).results_gate;
+						if (typeof g === "string" && g !== "") gate = g;
+					}
 					let durationMs: number | undefined =
 						typeof b.duration_ms === "number" ? Math.round(b.duration_ms) : undefined;
 					const rid = typeof b.request_id === "string" ? b.request_id : "";
@@ -184,7 +196,7 @@ export default defineFacet((host) => {
 							const env = await get(`/requests/${encodeURIComponent(rid)}/envelope`);
 							const e = (env.body.envelope ?? {}) as Json;
 							const v = (e.verification ?? {}) as Json;
-							if (typeof v.results_gate === "string") gate = v.results_gate;
+							if (typeof v.results_gate === "string" && v.results_gate !== "") gate = v.results_gate;
 							if (e.results !== undefined) results = e.results;
 							if (typeof e.latency_ms === "number") durationMs = Math.round(e.latency_ms);
 						} catch {

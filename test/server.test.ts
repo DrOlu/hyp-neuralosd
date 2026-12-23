@@ -20,11 +20,13 @@ let engine: Server;
 let base = "";
 let auditFile = "";
 let askCalls: string[] = [];
+let menuFails = false;
 
 beforeEach(async () => {
 	auditFile = join(mkdtempSync(join(tmpdir(), "nosd-audit-")), "events.jsonl");
 	process.env.OLU_AUDIT_EVENTS = auditFile;
 	askCalls = [];
+	menuFails = false;
 	engine = createServer((req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
 		const send = (code: number, body: unknown) => {
@@ -33,7 +35,8 @@ beforeEach(async () => {
 		};
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/health")
 			return send(200, { ok: true, ready: true, degraded: false, instance: "demo", probes: 3 });
-		if (req.method === "GET" && url.pathname === "/v1/instances/demo/menu")
+		if (req.method === "GET" && url.pathname === "/v1/instances/demo/menu") {
+			if (menuFails) return send(500, { error: "menu down" });
 			return send(200, {
 				ok: true,
 				menu: [
@@ -50,6 +53,7 @@ beforeEach(async () => {
 					},
 				],
 			});
+		}
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/menu/count_records")
 			return send(200, { ok: true, probe: { name: "count_records", description: "Counts the records." } });
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/requests/req_1/envelope")
@@ -106,6 +110,16 @@ beforeEach(async () => {
 						mode: "deterministic",
 						results: [{ status: "UP" }],
 						duration_ms: 15.2,
+					});
+				if (q === "no envelope question")
+					return send(200, {
+						ok: true,
+						request_id: "req_noenv",
+						instance: "demo",
+						probe: "count_records",
+						mode: "deterministic",
+						results: [{ count: 1 }],
+						duration_ms: 9,
 					});
 				if (q === "how many records are there" || q === "count the records")
 					return send(200, {
@@ -236,6 +250,35 @@ it("keeps the original refusal when a probe-name question matches no probe in th
 		assert.equal(a.refusalReason, "no_probe_matches");
 	});
 	assert.deepEqual(askCalls, ["ghost_probe"]);
+});
+
+it("keeps the original refusal when the menu lookup fails", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	menuFails = true;
+	askCalls = [];
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		const a = await ref.query!({ question: "what is the airspeed velocity of an unladen swallow?" }, ctx);
+		assert.equal(a.mode, "refused");
+		assert.equal(a.resultsGate, "refused");
+		assert.equal(a.refusalReason, "no_probe_matches");
+	});
+	assert.deepEqual(askCalls, ["what is the airspeed velocity of an unladen swallow?"]);
+});
+
+it("answers resultsGate unknown when the ask has no envelope", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		const a = await ref.query!({ question: "no envelope question" }, ctx);
+		assert.equal(a.mode, "deterministic");
+		assert.equal(a.resultsGate, "unknown");
+		assert.equal(a.probe, "count_records");
+	});
+	const lines = readFileSync(auditFile, "utf8").trim().split("\n");
+	assert.match(lines[0] ?? "", /results_gate unknown/);
 });
 
 it("lets a Viewer read health, catalog and describe, not ask", async () => {

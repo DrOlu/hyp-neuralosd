@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.5] - 2026-12-23
+
+- **Audit fixes**: an ask whose envelope is missing (or has no `results_gate`) now answers `resultsGate: "unknown"`
+  instead of assuming `passed`; a failed `/menu` lookup during the probe-name re-ask keeps the original refusal
+  instead of throwing; the MCP bridge now has the same probe-name re-ask, audit line per ask and serialized
+  JSON-RPC handling as the server facet.
+- Tests: menu failure keeps refusal, unknown gate, bridge re-ask/unknown gate/audit.
+
 ## [0.3.4] - 2026-12-23
 
 - **Probe-name questions**: when `/ask` refuses and the question is exactly a probe's `name` from `/menu`

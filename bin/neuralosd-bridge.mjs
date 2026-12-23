@@ -5,12 +5,49 @@
 // Tools: ask { instance, question } · catalog { instance } · describe { instance, probe } · health { instance }
 // env:   NEURALOSD_URL (default http://127.0.0.1:18701), NEURALOSD_API_KEY (default the lab key "neuralosd")
 // Speak: newline-delimited JSON-RPC on stdin/stdout (MCP stdio), logs on stderr only.
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
-const VERSION = "0.1.0";
+const VERSION = "0.3.5";
 const base = () => (process.env.NEURALOSD_URL ?? "http://127.0.0.1:18701").replace(/\/+$/, "");
 const apiKey = () => process.env.NEURALOSD_API_KEY ?? process.env.NEURALOSD_API_TOKEN ?? "neuralosd";
 const enc = (s) => encodeURIComponent(String(s ?? ""));
+const probeKey = (s) =>
+	s
+		.trim()
+		.toLowerCase()
+		.replace(/[\s_]+/g, " ");
+
+// The shared audit trail: the same hash-chained JSONL the server facet and record.py write (best-effort).
+const GENESIS = "0".repeat(64);
+function appendAudit(action, subject, detail, actor) {
+	try {
+		const path = process.env.OLU_AUDIT_EVENTS ?? join(homedir(), ".config", "pi", "hyp-audit", "events.jsonl");
+		mkdirSync(dirname(path), { recursive: true });
+		let prev = GENESIS;
+		let seq = 0;
+		if (existsSync(path)) {
+			const lines = readFileSync(path, "utf8")
+				.split("\n")
+				.filter((l) => l.trim() !== "");
+			const last = lines[lines.length - 1];
+			if (last !== undefined) {
+				try {
+					const j = JSON.parse(last);
+					seq = Number(j.seq ?? 0);
+					prev = String(j.hash ?? GENESIS);
+				} catch {}
+			}
+		}
+		const e = { seq: seq + 1, at: Date.now(), actor, action, subject, detail };
+		const body = [prev, e.seq, e.at, e.actor, e.action, e.subject, e.detail].join("\n");
+		const hash = createHash("sha256").update(body).digest("hex");
+		appendFileSync(path, `${JSON.stringify({ ...e, prev, hash })}\n`);
+	} catch {}
+}
 
 async function call(path, init = {}) {
 	const headers = { Accept: "application/json", ...(init.headers ?? {}) };
@@ -109,29 +146,61 @@ async function toolCall(name, args) {
 	if (name === "ask") {
 		const question = String(a.question ?? "").trim();
 		if (question === "") return fail("ask: needs a question");
-		const r = await call(`/v1/instances/${enc(instance)}/ask`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ question }),
-		});
-		const b = r.body;
+		const askUrl = `/v1/instances/${enc(instance)}/ask`;
+		const ask = (text) =>
+			call(askUrl, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ question: text }),
+			});
+		let r = await ask(question);
+		let b = r.body;
+		// The menu names probes in snake_case, but the router matches trigger phrases, not names:
+		// a question that is exactly a probe's name is re-asked with that probe's first trigger.
 		if (r.status === 422 || (b.ok === false && b.code === "refused")) {
+			const key = probeKey(question);
+			let menu = [];
+			try {
+				const menuRes = await call(`/v1/instances/${enc(instance)}/menu`);
+				if (menuRes.status >= 200 && menuRes.status < 300 && Array.isArray(menuRes.body.menu))
+					menu = menuRes.body.menu;
+			} catch {}
+			const hit = menu.find((p) => p && typeof p.name === "string" && probeKey(p.name) === key);
+			const trigger =
+				hit && Array.isArray(hit.triggers) && typeof hit.triggers[0] === "string" ? hit.triggers[0] : undefined;
+			if (trigger !== undefined) {
+				r = await ask(trigger);
+				b = r.body;
+			}
+		}
+		if (r.status === 422 || (b.ok === false && b.code === "refused")) {
+			const refusalReason = String(b.refusal_reason ?? "refused");
+			appendAudit("neuralosd.ask", instance, `${question} -> refused (${refusalReason})`, "agent");
 			return ok({
 				instance,
 				mode: "refused",
 				resultsGate: "refused",
-				refusalReason: String(b.refusal_reason ?? "refused"),
+				refusalReason,
 			});
 		}
-		if (r.status !== 200 || b.ok !== true) return fail(`neuralOSd: ${b.error ?? `HTTP ${r.status}`}`);
-		let gate = "passed";
+		if (r.status < 200 || r.status >= 300 || b.ok !== true)
+			return fail(`neuralOSd: ${b.error ?? `HTTP ${r.status}`}`);
+		let gate = "unknown";
+		const asked = b.verification;
+		if (
+			asked !== null &&
+			typeof asked === "object" &&
+			typeof asked.results_gate === "string" &&
+			asked.results_gate !== ""
+		)
+			gate = asked.results_gate;
 		let results = b.results === undefined ? null : b.results;
 		let latency = typeof b.duration_ms === "number" ? Math.round(b.duration_ms) : undefined;
 		if (typeof b.request_id === "string" && b.request_id !== "") {
 			const e = await call(`/v1/instances/${enc(instance)}/requests/${enc(b.request_id)}/envelope`);
 			const env = e.body?.envelope || {};
 			const v = env.verification || {};
-			if (typeof v.results_gate === "string") gate = v.results_gate;
+			if (typeof v.results_gate === "string" && v.results_gate !== "") gate = v.results_gate;
 			if (env.results !== undefined) results = env.results;
 			if (typeof env.latency_ms === "number") latency = Math.round(env.latency_ms);
 		}
@@ -143,6 +212,11 @@ async function toolCall(name, args) {
 			results,
 		};
 		if (latency !== undefined) payload.durationMs = latency;
+		const what =
+			payload.probe !== null
+				? `probe ${payload.probe}, results_gate ${payload.resultsGate}`
+				: `results_gate ${payload.resultsGate}`;
+		appendAudit("neuralosd.ask", instance, `${question} -> ${what}`, "agent");
 		return ok(payload);
 	}
 	return fail(`unknown tool: ${name}`);
@@ -191,6 +265,7 @@ async function handle(msg) {
 }
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+let chain = Promise.resolve();
 rl.on("line", (line) => {
 	const t = line.trim();
 	if (t === "") return;
@@ -201,5 +276,8 @@ rl.on("line", (line) => {
 		error(null, -32700, `parse error: ${e.message}`);
 		return;
 	}
-	void handle(msg);
+	chain = chain.then(() => handle(msg));
+});
+rl.on("close", () => {
+	chain.then(() => process.exit(0));
 });
