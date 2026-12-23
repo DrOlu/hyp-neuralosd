@@ -6,9 +6,13 @@ import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import {
 	AddIcon,
 	ErrorLine,
+	InputRow,
+	type MakeProps,
+	RowList,
 	type ThingViewProps,
 	thingPage,
 	useAction,
+	useMakeState,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useState } from "react";
@@ -30,6 +34,7 @@ export default defineFacet((_host, self) => {
 	thingPage(self, InstanceKind, {
 		title: messages.message("kindTitle"),
 		icon: AddIcon,
+		make: { component: InstanceMake },
 		views: [
 			{
 				id: InstanceView,
@@ -42,6 +47,39 @@ export default defineFacet((_host, self) => {
 	});
 	self.contribute(Translations, messages.translations);
 });
+
+/** The make step: the instance's HTTP API base and a label — tells the make frame when it is ready. */
+function InstanceMake({ onState, prefill }: MakeProps<{ url: string; label?: string }>) {
+	const { t } = useMessages(messages);
+	const [url, setUrl] = useState(prefill?.url ?? "");
+	const [label, setLabel] = useState(prefill?.label ?? "");
+	const u = url.trim();
+	const l = label.trim().slice(0, 120);
+	useMakeState(
+		onState,
+		() =>
+			u.length < 8 ? { kind: "missing", line: t("makeMissingUrl") } : { kind: "ready", input: { url: u, label: l } },
+		[u, l, t],
+	);
+	return (
+		<RowList>
+			<InputRow
+				data={{ "data-neuralosd-url": "" }}
+				label={t("makeUrl")}
+				onChange={setUrl}
+				placeholder={t("makeUrlPlaceholder")}
+				value={url}
+			/>
+			<InputRow
+				data={{ "data-neuralosd-label": "" }}
+				label={t("makeLabel")}
+				onChange={setLabel}
+				placeholder={t("makeLabelPlaceholder")}
+				value={label}
+			/>
+		</RowList>
+	);
+}
 
 /** An instance: health chip, Ask (question → verified answer or refusal) and Catalog tabs. */
 function InstanceScreen({ held }: ThingViewProps<typeof InstanceKind, ["label", "url"]>) {

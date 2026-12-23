@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.3] - 2026-12-23
+
+- **Make form**: `thingPage` registers a make step (`InstanceMake` in `web.tsx`): URL and Label fields, prefilled from
+  a Make request, reported ready/missing through `useMakeState`. Without it an `hyp.neuralosd.instance` could not be
+  made from the Add thing dialog or an approved request (its input requires `url`).
+
 ## [0.3.2] - 2026-12-23
 
 - Docs and comments refer to the renamed audit plugin `hyp.audit-trail` (was `olu.audit-trail`).
