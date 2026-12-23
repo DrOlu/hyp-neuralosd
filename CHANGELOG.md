@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.0] - 2026-12-23
+
+- **Renamed**: plugin name `hyp.neuralosd` (was `olu.neuralosd`), npm package `hyp-neuralosd` (was `olu-neuralosd`).
+  Kind is now `hyp.neuralosd.instance`; the bridge, view, audit line and tests unchanged.
+
 ## [0.2.1] - 2026-12-23
 
 - README: the MCP bridge section (one namespace, `instance` argument; `~/.config/pi/mcp.json` entry with `timeout`).

@@ -53,7 +53,7 @@ beforeEach(async () => {
 				})),
 			],
 			builtIns: ["things", "transcript", "mentions", "preferences"],
-			facets: [{ name: "olu.neuralosd", facet: web }],
+			facets: [{ name: "hyp.neuralosd", facet: web }],
 			address: `/w/${pi}/t/${inst}?view=${InstanceView}`,
 		},
 		context,

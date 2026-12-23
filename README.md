@@ -4,7 +4,7 @@ A Pi Roam plugin: every neuralOSd instance as a first-class thing — ask it, se
 
 ## What it gives you
 
-- **`olu.neuralosd.instance`** — a thing per neuralOSd instance: state `{ url, label }` (`url` = the instance's HTTP API base, e.g. `http://127.0.0.1:18701/v1/instances/enron`).
+- **`hyp.neuralosd.instance`** — a thing per neuralOSd instance: state `{ url, label }` (`url` = the instance's HTTP API base, e.g. `http://127.0.0.1:18701/v1/instances/enron`).
 - **Server methods** (plain HTTP to `neuralosd serve`'s /v1 API):
   - `health()` → `{ ok, ready, degraded, probes }`
   - `catalog()` → the probe menu
@@ -26,7 +26,7 @@ Register it once, e.g. in the machine's `~/.config/pi/mcp.json` (there `timeout`
 
 ```json
 { "mcpServers": { "neuralosd_bridge": {
-    "command": "node", "args": ["/path/to/olu-neuralosd/bin/neuralosd-bridge.mjs"], "timeout": 150 } } }
+    "command": "node", "args": ["/path/to/hyp-neuralosd/bin/neuralosd-bridge.mjs"], "timeout": 150 } } }
 ```
 
 It reads `NEURALOSD_URL` (default `http://127.0.0.1:18701`) and `NEURALOSD_API_KEY` (default the lab key `neuralosd`).
@@ -46,7 +46,7 @@ On this Mac a LaunchAgent `com.olu.neuralosd-serve` runs `neuralosd serve` on 18
    Give the Pi Roam server the key: export `NEURALOSD_API_KEY=<key>` (with no `--api-key` the serve uses the lab key
    `neuralosd`). Don't use `--instances-dir` here: that is the legacy multi-instance server with a different, minimal API.
 2. **Plugin** — in this repo folder: `pi-roam plugin install .` (or `git:github.com/DrOlu/pi-roam-neuralosd@v0.1.0`).
-3. **An instance thing** — make one of kind `olu.neuralosd.instance` with input
+3. **An instance thing** — make one of kind `hyp.neuralosd.instance` with input
    `{ "url": "http://127.0.0.1:18701/v1/instances/enron", "label": "enron" }`.
 4. Open its page, type a question, press **Ask**.
 

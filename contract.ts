@@ -1,4 +1,4 @@
-// The instance kind (`olu.neuralosd.instance`): one neuralOSd instance reachable over its HTTP API (`neuralosd serve`).
+// The instance kind (`hyp.neuralosd.instance`): one neuralOSd instance reachable over its HTTP API (`neuralosd serve`).
 // Read: health, the probe menu (catalog) and one probe (describe). Ask: a natural-language question — a verified answer
 // (probe, results gate) or an explicit refusal, never a guess.
 import {
@@ -17,7 +17,7 @@ import {
 import { messages } from "./messages.ts";
 import { neuralosdPlugin } from "./plugin.ts";
 
-/** The instance's one view (`olu.neuralosd.instance`). */
+/** The instance's one view (`hyp.neuralosd.instance`). */
 export const InstanceView = neuralosdPlugin.view("instance");
 
 /** A verified answer — or an explicit refusal. */

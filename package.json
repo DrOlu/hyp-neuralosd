@@ -1,6 +1,6 @@
 {
-	"name": "olu-neuralosd",
-	"version": "0.2.1",
+	"name": "hyp-neuralosd",
+	"version": "0.3.0",
 	"description": "Pi Roam plugin + MCP bridge for neuralOSd: verified answers with receipts or explicit refusals",
 	"keywords": [
 		"pi-roam",
