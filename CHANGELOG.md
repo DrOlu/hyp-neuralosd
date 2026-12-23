@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.1] - 2026-12-23
+
+- README: the MCP bridge section (one namespace, `instance` argument; `~/.config/pi/mcp.json` entry with `timeout`).
+- (same code as 0.2.0)
+
 ## [0.2.0] - 2026-12-23
 
 - **MCP bridge** (`neuralosd-bridge`, bin/neuralosd-bridge.mjs): one stdio MCP server in front of a `neuralosd serve`
