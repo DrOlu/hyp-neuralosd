@@ -21,12 +21,14 @@ let base = "";
 let auditFile = "";
 let askCalls: string[] = [];
 let menuFails = false;
+let menuMalformed = false;
 
 beforeEach(async () => {
 	auditFile = join(mkdtempSync(join(tmpdir(), "nosd-audit-")), "events.jsonl");
 	process.env.OLU_AUDIT_EVENTS = auditFile;
 	askCalls = [];
 	menuFails = false;
+	menuMalformed = false;
 	engine = createServer((req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
 		const send = (code: number, body: unknown) => {
@@ -37,6 +39,7 @@ beforeEach(async () => {
 			return send(200, { ok: true, ready: true, degraded: false, instance: "demo", probes: 3 });
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/menu") {
 			if (menuFails) return send(500, { error: "menu down" });
+			if (menuMalformed) return send(200, { ok: true, menu: "not-an-array" });
 			return send(200, {
 				ok: true,
 				menu: [
@@ -338,4 +341,40 @@ it("appends one hash-chained line per ask to the audit trail", async () => {
 	assert.equal(e2.prev, e1.hash);
 	assert.match(e2.detail, /refused \(no_probe_matches\)/);
 	assert.equal(e2.hash, sha(e2.prev, e2));
+});
+
+it("rejects a malformed menu instead of reporting an empty catalog", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "viewer");
+	menuMalformed = true;
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		await assert.rejects(() => ref.catalog!({}, ctx), /no menu array/);
+	});
+});
+
+it("refuses a non-http(s) URL when making an instance", async () => {
+	await assert.rejects(
+		() => k.thingIn(k.pi, "bad", { url: "ftp://127.0.0.1/v1/instances/demo", label: "Bad" }),
+		/must use http or https/,
+	);
+});
+
+it("keeps the audit chain intact when two asks append at the same time", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		await Promise.all([
+			ref.query!({ question: "how many records are there" }, ctx),
+			ref.query!({ question: "what is the weather" }, ctx),
+		]);
+	});
+	const lines = readFileSync(auditFile, "utf8").trim().split("\n");
+	assert.equal(lines.length, 2);
+	const rows = lines.map((l) => JSON.parse(l) as { seq: number; prev: string; hash: string });
+	assert.deepEqual(
+		rows.map((r) => r.seq).sort((a, b) => a - b),
+		[1, 2],
+	);
 });

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.6] - 2026-12-25
+
+- **Security/reliability fixes**: instance and bridge URLs must be http(s); responses are capped at 5 MB; timeouts
+  are bounded and the bridge honours `NEURALOSD_TIMEOUT_MS` (was a fixed 180s); envelopes are trusted only on 2xx;
+  a malformed menu raises an error instead of looking like an empty catalog; audit appends are locked and one-line.
+- Tests: malformed menu rejection, non-http URL rejection, concurrent audit chain, unknown-gate envelope handling.
+
 ## [0.3.5] - 2026-12-23
 
 - **Audit fixes**: an ask whose envelope is missing (or has no `results_gate`) now answers `resultsGate: "unknown"`

@@ -1,6 +1,6 @@
 # neuralOSd
 
-A Pi Roam plugin: every neuralOSd instance as a first-class thing — ask it, see the probe menu, get a verified answer with a receipt or an explicit refusal.
+A Pi Roam plugin: every neuralOSd instance as a first-class thing — ask it, see the probe menu, get an answer with a results-gate receipt (`passed`/`unknown`/`failed`) or an explicit refusal. Instance/bridge URLs must be http(s); responses are capped at 5 MB; bridge HTTP timeout honours `NEURALOSD_TIMEOUT_MS` (default 120s, 1s–600s).
 
 ## What it gives you
 

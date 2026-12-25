@@ -1,6 +1,6 @@
 {
 	"name": "hyp-neuralosd",
-	"version": "0.3.5",
+	"version": "0.3.6",
 	"description": "Pi Roam plugin + MCP bridge for neuralOSd: verified answers with receipts or explicit refusals",
 	"keywords": [
 		"pi-roam",
@@ -35,7 +35,7 @@
 		"@earendil-works/pi-roam": "^1.10.0"
 	},
 	"devDependencies": {
-		"@earendil-works/pi-roam": "1.10.0",
+		"@earendil-works/pi-roam": "1.11.0",
 		"@biomejs/biome": "2.3.5",
 		"@testing-library/dom": "10.4.2",
 		"@testing-library/user-event": "14.6.14",

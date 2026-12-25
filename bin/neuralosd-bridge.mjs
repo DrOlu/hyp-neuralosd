@@ -6,12 +6,21 @@
 // env:   NEURALOSD_URL (default http://127.0.0.1:18701), NEURALOSD_API_KEY (default the lab key "neuralosd")
 // Speak: newline-delimited JSON-RPC on stdin/stdout (MCP stdio), logs on stderr only.
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+	appendFileSync,
+	closeSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	statSync,
+	unlinkSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
-const VERSION = "0.3.5";
+const VERSION = "0.3.6";
 const base = () => (process.env.NEURALOSD_URL ?? "http://127.0.0.1:18701").replace(/\/+$/, "");
 const apiKey = () => process.env.NEURALOSD_API_KEY ?? process.env.NEURALOSD_API_TOKEN ?? "neuralosd";
 const enc = (s) => encodeURIComponent(String(s ?? ""));
@@ -23,43 +32,140 @@ const probeKey = (s) =>
 
 // The shared audit trail: the same hash-chained JSONL the server facet and record.py write (best-effort).
 const GENESIS = "0".repeat(64);
+function auditText(value, max = 400) {
+	let out = "";
+	for (const ch of String(value ?? "")) {
+		const code = ch.charCodeAt(0);
+		out += code < 32 || code === 127 ? " " : ch;
+	}
+	return out.replace(/\s+/g, " ").trim().slice(0, max);
+}
+function withAuditLock(path, fn) {
+	const lock = `${path}.lock`;
+	let fd;
+	const deadline = Date.now() + 2000;
+	while (fd === undefined && Date.now() < deadline) {
+		try {
+			fd = openSync(lock, "wx");
+		} catch {
+			try {
+				if (Date.now() - statSync(lock).mtimeMs > 10000) unlinkSync(lock);
+			} catch {}
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+		}
+	}
+	if (fd === undefined) return undefined;
+	try {
+		return fn();
+	} finally {
+		try {
+			closeSync(fd);
+		} catch {}
+		try {
+			unlinkSync(lock);
+		} catch {}
+	}
+}
 function appendAudit(action, subject, detail, actor) {
 	try {
 		const path = process.env.OLU_AUDIT_EVENTS ?? join(homedir(), ".config", "pi", "hyp-audit", "events.jsonl");
 		mkdirSync(dirname(path), { recursive: true });
-		let prev = GENESIS;
-		let seq = 0;
-		if (existsSync(path)) {
-			const lines = readFileSync(path, "utf8")
-				.split("\n")
-				.filter((l) => l.trim() !== "");
-			const last = lines[lines.length - 1];
-			if (last !== undefined) {
-				try {
-					const j = JSON.parse(last);
-					seq = Number(j.seq ?? 0);
-					prev = String(j.hash ?? GENESIS);
-				} catch {}
+		withAuditLock(path, () => {
+			let prev = GENESIS;
+			let seq = 0;
+			if (existsSync(path)) {
+				const lines = readFileSync(path, "utf8")
+					.split("\n")
+					.filter((l) => l.trim() !== "");
+				const last = lines[lines.length - 1];
+				if (last !== undefined) {
+					try {
+						const j = JSON.parse(last);
+						seq = Number(j.seq ?? 0);
+						prev = String(j.hash ?? GENESIS);
+					} catch {}
+				}
 			}
-		}
-		const e = { seq: seq + 1, at: Date.now(), actor, action, subject, detail };
-		const body = [prev, e.seq, e.at, e.actor, e.action, e.subject, e.detail].join("\n");
-		const hash = createHash("sha256").update(body).digest("hex");
-		appendFileSync(path, `${JSON.stringify({ ...e, prev, hash })}\n`);
+			const e = {
+				seq: seq + 1,
+				at: Date.now(),
+				actor: auditText(actor, 120),
+				action: auditText(action, 200),
+				subject: auditText(subject, 200),
+				detail: auditText(detail, 400),
+			};
+			const body = [prev, e.seq, e.at, e.actor, e.action, e.subject, e.detail].join("\n");
+			const hash = createHash("sha256").update(body).digest("hex");
+			appendFileSync(path, `${JSON.stringify({ ...e, prev, hash })}\n`);
+		});
 	} catch {}
 }
 
+const rawTimeout = Number(process.env.NEURALOSD_TIMEOUT_MS ?? 120000);
+const TIMEOUT_MS = Math.max(1000, Math.min(600000, Number.isFinite(rawTimeout) ? Math.trunc(rawTimeout) : 120000));
+const MAX_RESPONSE_BYTES = 5_000_000;
+function checkedUrl(url) {
+	let parsed;
+	try {
+		parsed = new URL(url);
+	} catch {
+		throw new Error("neuralOSd: invalid URL");
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		throw new Error("neuralOSd: URL must use http or https");
+	}
+	return parsed;
+}
+async function readLimitedText(res) {
+	const declared = Number(res.headers.get("content-length") ?? "");
+	if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+		await res.body?.cancel().catch(() => undefined);
+		throw new Error("response too large");
+	}
+	if (res.body === null) return await res.text();
+	const reader = res.body.getReader();
+	const chunks = [];
+	let total = 0;
+	for (;;) {
+		const part = await reader.read();
+		if (part.done) break;
+		total += part.value.byteLength;
+		if (total > MAX_RESPONSE_BYTES) {
+			await reader.cancel().catch(() => undefined);
+			throw new Error("response too large");
+		}
+		chunks.push(part.value);
+	}
+	const merged = new Uint8Array(total);
+	let at = 0;
+	for (const chunk of chunks) {
+		merged.set(chunk, at);
+		at += chunk.byteLength;
+	}
+	return new TextDecoder().decode(merged);
+}
 async function call(path, init = {}) {
+	const url = base() + path;
+	try {
+		checkedUrl(url);
+	} catch (e) {
+		return { status: 0, body: { error: e instanceof Error ? e.message : String(e) } };
+	}
 	const headers = { Accept: "application/json", ...(init.headers ?? {}) };
 	const key = apiKey();
 	if (key !== "") headers.Authorization = `Bearer ${key}`;
 	let res;
 	try {
-		res = await fetch(base() + path, { ...init, headers, signal: AbortSignal.timeout(180000) });
+		res = await fetch(url, { ...init, headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
 	} catch (e) {
 		return { status: 0, body: { error: `unreachable: ${e instanceof Error ? e.message : String(e)}` } };
 	}
-	const text = await res.text();
+	let text;
+	try {
+		text = await readLimitedText(res);
+	} catch (e) {
+		return { status: 0, body: { error: `response failed: ${e instanceof Error ? e.message : String(e)}` } };
+	}
 	let body = {};
 	try {
 		body = text === "" ? {} : JSON.parse(text);
@@ -134,7 +240,8 @@ async function toolCall(name, args) {
 	if (name === "catalog") {
 		const r = await call(`/v1/instances/${enc(instance)}/menu`);
 		if (r.status !== 200) return fail(`neuralOSd: ${r.body.error ?? `HTTP ${r.status}`}`);
-		return ok({ instance, menu: Array.isArray(r.body.menu) ? r.body.menu : [] });
+		if (!Array.isArray(r.body.menu)) return fail("neuralOSd: menu answer had no menu array");
+		return ok({ instance, menu: r.body.menu });
 	}
 	if (name === "describe") {
 		const probe = String(a.probe ?? "");
@@ -198,11 +305,13 @@ async function toolCall(name, args) {
 		let latency = typeof b.duration_ms === "number" ? Math.round(b.duration_ms) : undefined;
 		if (typeof b.request_id === "string" && b.request_id !== "") {
 			const e = await call(`/v1/instances/${enc(instance)}/requests/${enc(b.request_id)}/envelope`);
-			const env = e.body?.envelope || {};
-			const v = env.verification || {};
-			if (typeof v.results_gate === "string" && v.results_gate !== "") gate = v.results_gate;
-			if (env.results !== undefined) results = env.results;
-			if (typeof env.latency_ms === "number") latency = Math.round(env.latency_ms);
+			if (e.status >= 200 && e.status < 300 && e.body?.ok !== false) {
+				const env = e.body?.envelope || {};
+				const v = env.verification || {};
+				if (typeof v.results_gate === "string" && v.results_gate !== "") gate = v.results_gate;
+				if (env.results !== undefined) results = env.results;
+				if (typeof env.latency_ms === "number") latency = Math.round(env.latency_ms);
+			}
 		}
 		const payload = {
 			instance,

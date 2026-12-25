@@ -3,7 +3,16 @@
 // Every ask — verified answer or refusal — appends one line to the shared audit trail (the record.py / hyp.audit-trail
 // hash-chained events.jsonl; OLU_AUDIT_EVENTS overrides the path; best-effort, never fails the ask).
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+	appendFileSync,
+	closeSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	statSync,
+	unlinkSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { defineFacet, str } from "@earendil-works/pi-roam/v1";
@@ -16,7 +25,9 @@ const Url = neuralosdPlugin.thingValue(InstanceKind, "url", { version: 1, schema
 /** Its display label. */
 const Label = neuralosdPlugin.thingValue(InstanceKind, "label", { version: 1, schema: str(), empty: "" });
 
-const TIMEOUT_MS = Number(process.env.NEURALOSD_TIMEOUT_MS ?? 120_000);
+const rawTimeout = Number(process.env.NEURALOSD_TIMEOUT_MS ?? 120_000);
+const TIMEOUT_MS = Math.max(1000, Math.min(600_000, Number.isFinite(rawTimeout) ? Math.trunc(rawTimeout) : 120_000));
+const MAX_RESPONSE_BYTES = 5_000_000;
 
 type Json = Record<string, unknown>;
 
@@ -37,30 +48,83 @@ function hashOf(
 	return createHash("sha256").update(body).digest("hex");
 }
 
+/** One-line audit text: control characters become spaces, runs collapse, and the text is capped. */
+function auditText(value: string, max = 400): string {
+	let out = "";
+	for (const ch of String(value ?? "")) {
+		const code = ch.charCodeAt(0);
+		out += code < 32 || code === 127 ? " " : ch;
+	}
+	return out.replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+/** Serialize audit appends across calls/processes with a lock file; stale locks older than 10s are cleared. */
+function withAuditLock<T>(path: string, fn: () => T): T | undefined {
+	const lock = `${path}.lock`;
+	let fd: number | undefined;
+	const deadline = Date.now() + 2000;
+	while (fd === undefined && Date.now() < deadline) {
+		try {
+			fd = openSync(lock, "wx");
+		} catch {
+			try {
+				if (Date.now() - statSync(lock).mtimeMs > 10000) unlinkSync(lock);
+			} catch {
+				// another writer may have released it
+			}
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+		}
+	}
+	if (fd === undefined) return undefined;
+	try {
+		return fn();
+	} finally {
+		try {
+			closeSync(fd);
+		} catch {
+			// ignore
+		}
+		try {
+			unlinkSync(lock);
+		} catch {
+			// ignore
+		}
+	}
+}
+
 /** Appends one chained entry; best-effort (an audit write never fails an ask). */
 function appendAudit(action: string, subject: string, detail: string, actor: string): void {
 	try {
 		const path = auditPath();
 		mkdirSync(dirname(path), { recursive: true });
-		let prev = GENESIS;
-		let seq = 0;
-		if (existsSync(path)) {
-			const lines = readFileSync(path, "utf8")
-				.split("\n")
-				.filter((l) => l.trim() !== "");
-			const last = lines[lines.length - 1];
-			if (last !== undefined) {
-				try {
-					const j = JSON.parse(last) as Json;
-					seq = Number(j.seq ?? 0);
-					prev = String(j.hash ?? GENESIS);
-				} catch {
-					// unreadable last line: continue the numbering it would have had
+		withAuditLock(path, () => {
+			let prev = GENESIS;
+			let seq = 0;
+			if (existsSync(path)) {
+				const lines = readFileSync(path, "utf8")
+					.split("\n")
+					.filter((l) => l.trim() !== "");
+				const last = lines[lines.length - 1];
+				if (last !== undefined) {
+					try {
+						const j = JSON.parse(last) as Json;
+						seq = Number(j.seq ?? 0);
+						prev = String(j.hash ?? GENESIS);
+					} catch {
+						// unreadable last line: continue the numbering it would have had
+					}
 				}
 			}
-		}
-		const e = { seq: seq + 1, at: Date.now(), actor, action, subject, detail };
-		appendFileSync(path, `${JSON.stringify({ ...e, prev, hash: hashOf(prev, e) })}\n`);
+			const e = {
+				seq: seq + 1,
+				at: Date.now(),
+				actor: auditText(actor, 120),
+				action: auditText(action, 200),
+				subject: auditText(subject, 200),
+				detail: auditText(detail, 400),
+			};
+			appendFileSync(path, `${JSON.stringify({ ...e, prev, hash: hashOf(prev, e) })}\n`);
+		});
 	} catch {
 		// the audit is best-effort: an ask must not fail because of it
 	}
@@ -74,7 +138,51 @@ function probeKey(s: string): string {
 		.replace(/[\s_]+/g, " ");
 }
 
+/** Validate that a target is an http(s) URL; refuse local files and other schemes. */
+function checkedUrl(url: string): URL {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		throw new Error("neuralOSd: invalid URL");
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		throw new Error("neuralOSd: URL must use http or https");
+	}
+	return parsed;
+}
+
+async function readLimitedText(res: Response): Promise<string> {
+	const declared = Number(res.headers.get("content-length") ?? "");
+	if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+		await res.body?.cancel().catch(() => undefined);
+		throw new Error("response too large");
+	}
+	if (res.body === null) return await res.text();
+	const reader = res.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const part = await reader.read();
+		if (part.done) break;
+		total += part.value.byteLength;
+		if (total > MAX_RESPONSE_BYTES) {
+			await reader.cancel().catch(() => undefined);
+			throw new Error("response too large");
+		}
+		chunks.push(part.value);
+	}
+	const merged = new Uint8Array(total);
+	let at = 0;
+	for (const chunk of chunks) {
+		merged.set(chunk, at);
+		at += chunk.byteLength;
+	}
+	return new TextDecoder().decode(merged);
+}
+
 async function call(url: string, init: RequestInit = {}): Promise<{ status: number; body: Json }> {
+	checkedUrl(url);
 	const key = process.env.NEURALOSD_API_KEY ?? process.env.NEURALOSD_API_TOKEN ?? "";
 	const headers: Record<string, string> = {
 		Accept: "application/json",
@@ -87,7 +195,12 @@ async function call(url: string, init: RequestInit = {}): Promise<{ status: numb
 	} catch (e) {
 		throw new Error(`neuralOSd: ${url} unreachable: ${e instanceof Error ? e.message : String(e)}`);
 	}
-	const text = await res.text();
+	let text: string;
+	try {
+		text = await readLimitedText(res);
+	} catch (e) {
+		throw new Error(`neuralOSd: response from ${url} failed: ${e instanceof Error ? e.message : String(e)}`);
+	}
 	let body: Json = {};
 	try {
 		body = text === "" ? {} : (JSON.parse(text) as Json);
@@ -132,7 +245,8 @@ export default defineFacet((host) => {
 				catalog: async () => {
 					const { status, body } = await get("/menu");
 					if (status < 200 || status >= 300) throw new Error(`neuralOSd: menu answered HTTP ${status}`);
-					return Array.isArray(body.menu) ? body.menu : [];
+					if (!Array.isArray(body.menu)) throw new Error("neuralOSd: menu answer had no menu array");
+					return body.menu;
 				},
 				describe: async ({ probe }) => {
 					const { status, body } = await get(`/menu/${encodeURIComponent(probe)}`);
@@ -194,11 +308,13 @@ export default defineFacet((host) => {
 					if (rid !== "") {
 						try {
 							const env = await get(`/requests/${encodeURIComponent(rid)}/envelope`);
-							const e = (env.body.envelope ?? {}) as Json;
-							const v = (e.verification ?? {}) as Json;
-							if (typeof v.results_gate === "string" && v.results_gate !== "") gate = v.results_gate;
-							if (e.results !== undefined) results = e.results;
-							if (typeof e.latency_ms === "number") durationMs = Math.round(e.latency_ms);
+							if (env.status >= 200 && env.status < 300 && env.body.ok !== false) {
+								const e = (env.body.envelope ?? {}) as Json;
+								const v = (e.verification ?? {}) as Json;
+								if (typeof v.results_gate === "string" && v.results_gate !== "") gate = v.results_gate;
+								if (e.results !== undefined) results = e.results;
+								if (typeof e.latency_ms === "number") durationMs = Math.round(e.latency_ms);
+							}
 						} catch {
 							// the ask itself answered; the envelope is a nice-to-have
 						}
@@ -227,7 +343,8 @@ export default defineFacet((host) => {
 		},
 		/** A new instance's url and label, before the commit that makes it; a throw makes nothing. */
 		making: async ({ thing, input }, ctx) => {
-			await Url.start(thing, input.url, ctx);
+			checkedUrl(input.url.trim());
+			await Url.start(thing, input.url.trim(), ctx);
 			await Label.start(thing, input.label ?? "", ctx);
 		},
 	});
