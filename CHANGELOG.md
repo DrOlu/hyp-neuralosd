@@ -1,3 +1,12 @@
+## [0.3.7] - 2026-12-27
+
+- **False-positive/state fixes**: 200 answers with `mode: refused` are handled as refusals with their reason and audited;
+  failed asks are audited; malformed JSON (e.g. `null`) is rejected instead of crashing or reporting not-ready; probes count
+  is finite/non-negative; stored base URLs ignore query/fragment when appending API paths. The view separates health/catalog
+  loading, unavailable and failed states (no endless "Loading the menu…"), labels tabs with pressed state, supports Enter to
+  ask, adds accessible input labels and validates http(s) URLs in the make form.
+- Tests: 200 refusal, failed-ask audit, malformed health rejection, plus existing page/server suites.
+
 # Changelog
 
 ## [0.3.6] - 2026-12-25

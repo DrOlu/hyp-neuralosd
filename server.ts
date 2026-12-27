@@ -203,7 +203,11 @@ async function call(url: string, init: RequestInit = {}): Promise<{ status: numb
 	}
 	let body: Json = {};
 	try {
-		body = text === "" ? {} : (JSON.parse(text) as Json);
+		const parsed: unknown = text === "" ? {} : JSON.parse(text);
+		body =
+			parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+				? (parsed as Json)
+				: { raw: text.slice(0, 500) };
 	} catch {
 		body = { raw: text.slice(0, 500) };
 	}
@@ -216,8 +220,26 @@ export default defineFacet((host) => {
 		implement: ({ thing, self, caller }) => {
 			const url = Url.at(self, thing);
 			const label = Label.at(self, thing);
-			const base = () => String(url.value.value).replace(/\/+$/, "");
-			const instanceName = () => base().split("/").pop() ?? "";
+			const base = () => {
+				const raw = String(url.value.value).replace(/\/+$/, "");
+				try {
+					const parsed = new URL(raw);
+					parsed.search = "";
+					parsed.hash = "";
+					return parsed.toString().replace(/\/+$/, "");
+				} catch {
+					return raw;
+				}
+			};
+			const instanceName = () => {
+				try {
+					const parsed = new URL(base());
+					const parts = parsed.pathname.split("/").filter(Boolean);
+					return parts[parts.length - 1] ?? parsed.host;
+				} catch {
+					return base();
+				}
+			};
 			const actor = () => {
 				const p = caller as unknown as { name?: unknown; kind?: unknown };
 				return (typeof p.name === "string" && p.name !== "" ? p.name : String(p.kind ?? "unknown")) || "unknown";
@@ -235,11 +257,13 @@ export default defineFacet((host) => {
 				health: async () => {
 					const { status, body } = await get("/health");
 					if (status < 200 || status >= 300) throw new Error(`neuralOSd: health answered HTTP ${status}`);
+					if (typeof body.ok !== "boolean") throw new Error("neuralOSd: health answered unexpected JSON");
+					const rawProbes = Number(body.probes ?? 0);
 					return {
 						ok: body.ok === true,
 						ready: body.ready === true,
 						degraded: body.degraded === true,
-						probes: Number(body.probes ?? 0),
+						probes: Number.isFinite(rawProbes) ? Math.max(0, Math.trunc(rawProbes)) : 0,
 					};
 				},
 				catalog: async () => {
@@ -254,90 +278,104 @@ export default defineFacet((host) => {
 					return body.probe ?? body;
 				},
 				query: async ({ question }) => {
-					let res = await post("/ask", { question });
-					let b = res.body;
-					// The menu names probes in snake_case, but the router matches trigger phrases, not names:
-					// a question that is exactly a probe's name is re-asked with that probe's first trigger.
-					if (res.status === 422 || (b.ok === false && b.code === "refused")) {
-						const key = probeKey(question);
-						// The lookup is best-effort: a menu that fails must keep the original refusal, not hide it behind an error.
-						let menu: Array<{ name?: unknown; triggers?: unknown }> = [];
-						try {
-							const menuRes = await get("/menu");
-							if (menuRes.status >= 200 && menuRes.status < 300 && Array.isArray(menuRes.body.menu)) {
-								menu = menuRes.body.menu as Array<{ name?: unknown; triggers?: unknown }>;
-							}
-						} catch {
-							// no menu now: keep the refusal the ask already gave
-						}
-						const hit = menu.find((p) => typeof p.name === "string" && probeKey(p.name) === key);
-						const trigger =
-							hit && Array.isArray(hit.triggers) && typeof hit.triggers[0] === "string"
-								? (hit.triggers[0] as string)
-								: undefined;
-						if (trigger !== undefined) {
-							res = await post("/ask", { question: trigger });
-							b = res.body;
-						}
-					}
-					if (res.status === 422 || (b.ok === false && b.code === "refused")) {
-						const refusalReason = String(b.refusal_reason ?? "refused");
-						appendAudit("neuralosd.ask", instanceName(), `${question} -> refused (${refusalReason})`, actor());
-						return {
-							mode: "refused",
-							resultsGate: "refused",
-							refusalReason,
-						};
-					}
-					if (res.status < 200 || res.status >= 300 || b.ok !== true) {
-						throw new Error(
-							`neuralOSd: ask answered HTTP ${res.status}${b.error ? `: ${String(b.error).slice(0, 200)}` : ""}`,
-						);
-					}
-					let results: unknown = b.results ?? null;
-					// The engine's verification is the answer's receipt: without it the gate is unknown, never assumed passed.
-					let gate = "unknown";
-					const asked = b.verification;
-					if (asked !== null && typeof asked === "object") {
-						const g = (asked as Json).results_gate;
-						if (typeof g === "string" && g !== "") gate = g;
-					}
-					let durationMs: number | undefined =
-						typeof b.duration_ms === "number" ? Math.round(b.duration_ms) : undefined;
-					const rid = typeof b.request_id === "string" ? b.request_id : "";
-					if (rid !== "") {
-						try {
-							const env = await get(`/requests/${encodeURIComponent(rid)}/envelope`);
-							if (env.status >= 200 && env.status < 300 && env.body.ok !== false) {
-								const e = (env.body.envelope ?? {}) as Json;
-								const v = (e.verification ?? {}) as Json;
-								if (typeof v.results_gate === "string" && v.results_gate !== "") gate = v.results_gate;
-								if (e.results !== undefined) results = e.results;
-								if (typeof e.latency_ms === "number") durationMs = Math.round(e.latency_ms);
-							}
-						} catch {
-							// the ask itself answered; the envelope is a nice-to-have
-						}
-					}
-					const answer: {
-						mode: string;
-						resultsGate: string;
-						probe?: string;
-						durationMs?: number;
-						results?: unknown;
-					} = {
-						mode: String(b.mode ?? "deterministic"),
-						resultsGate: gate,
+					let audited = false;
+					const audit = (detail: string) => {
+						if (audited) return;
+						audited = true;
+						appendAudit("neuralosd.ask", instanceName(), detail, actor());
 					};
-					if (typeof b.probe === "string") answer.probe = b.probe;
-					if (durationMs !== undefined) answer.durationMs = durationMs;
-					if (results !== null) answer.results = results;
-					const what =
-						typeof answer.probe === "string"
-							? `probe ${answer.probe}, results_gate ${answer.resultsGate}`
-							: `results_gate ${answer.resultsGate}`;
-					appendAudit("neuralosd.ask", instanceName(), `${question} -> ${what}`, actor());
-					return answer;
+					const refused = (status: number, b: Json) =>
+						status === 422 || (b.ok === false && b.code === "refused") || b.mode === "refused";
+					try {
+						let res = await post("/ask", { question });
+						let b = res.body;
+						// The menu names probes in snake_case, but the router matches trigger phrases, not names:
+						// a question that is exactly a probe's name is re-asked with that probe's first trigger.
+						if (refused(res.status, b)) {
+							const key = probeKey(question);
+							// The lookup is best-effort: a menu that fails must keep the original refusal, not hide it behind an error.
+							let menu: Array<{ name?: unknown; triggers?: unknown }> = [];
+							try {
+								const menuRes = await get("/menu");
+								if (menuRes.status >= 200 && menuRes.status < 300 && Array.isArray(menuRes.body.menu)) {
+									menu = menuRes.body.menu as Array<{ name?: unknown; triggers?: unknown }>;
+								}
+							} catch {
+								// no menu now: keep the refusal the ask already gave
+							}
+							const hit = menu.find((p) => typeof p.name === "string" && probeKey(p.name) === key);
+							const trigger =
+								hit && Array.isArray(hit.triggers) && typeof hit.triggers[0] === "string"
+									? (hit.triggers[0] as string)
+									: undefined;
+							if (trigger !== undefined) {
+								res = await post("/ask", { question: trigger });
+								b = res.body;
+							}
+						}
+						if (refused(res.status, b)) {
+							const refusalReason = String(b.refusal_reason ?? b.refusalReason ?? "refused");
+							audit(`${question} -> refused (${refusalReason})`);
+							return {
+								mode: "refused",
+								resultsGate: "refused",
+								refusalReason,
+							};
+						}
+						if (res.status < 200 || res.status >= 300 || b.ok !== true) {
+							const why = `HTTP ${res.status}${b.error ? `: ${String(b.error).slice(0, 200)}` : ""}`;
+							audit(`${question} -> failed ${why}`);
+							throw new Error(`neuralOSd: ask answered ${why}`);
+						}
+						let results: unknown = b.results ?? null;
+						// The engine's verification is the answer's receipt: without it the gate is unknown, never assumed passed.
+						let gate = "unknown";
+						const asked = b.verification;
+						if (asked !== null && typeof asked === "object") {
+							const g = (asked as Json).results_gate;
+							if (typeof g === "string" && g !== "") gate = g;
+						}
+						let durationMs: number | undefined =
+							typeof b.duration_ms === "number" ? Math.round(b.duration_ms) : undefined;
+						const rid = typeof b.request_id === "string" ? b.request_id : "";
+						if (rid !== "") {
+							try {
+								const env = await get(`/requests/${encodeURIComponent(rid)}/envelope`);
+								if (env.status >= 200 && env.status < 300 && env.body.ok !== false) {
+									const e = (env.body.envelope ?? {}) as Json;
+									const v = (e.verification ?? {}) as Json;
+									if (typeof v.results_gate === "string" && v.results_gate !== "") gate = v.results_gate;
+									if (e.results !== undefined) results = e.results;
+									if (typeof e.latency_ms === "number") durationMs = Math.round(e.latency_ms);
+								}
+							} catch {
+								// the ask itself answered; the envelope is a nice-to-have
+							}
+						}
+						const answer: {
+							mode: string;
+							resultsGate: string;
+							probe?: string;
+							durationMs?: number;
+							results?: unknown;
+						} = {
+							mode: String(b.mode ?? "deterministic"),
+							resultsGate: gate,
+						};
+						if (typeof b.probe === "string") answer.probe = b.probe;
+						if (durationMs !== undefined) answer.durationMs = durationMs;
+						if (results !== null) answer.results = results;
+						const what =
+							typeof answer.probe === "string"
+								? `probe ${answer.probe}, results_gate ${answer.resultsGate}`
+								: `results_gate ${answer.resultsGate}`;
+						audit(`${question} -> ${what}`);
+						return answer;
+					} catch (e) {
+						const why = e instanceof Error ? e.message : String(e);
+						audit(`${question} -> failed: ${why.slice(0, 200)}`);
+						throw e;
+					}
 				},
 			};
 		},

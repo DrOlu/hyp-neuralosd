@@ -55,11 +55,23 @@ function InstanceMake({ onState, prefill }: MakeProps<{ url: string; label?: str
 	const [label, setLabel] = useState(prefill?.label ?? "");
 	const u = url.trim();
 	const l = label.trim().slice(0, 120);
+	const validUrl = (() => {
+		try {
+			const parsed = new URL(u);
+			return parsed.protocol === "http:" || parsed.protocol === "https:";
+		} catch {
+			return false;
+		}
+	})();
 	useMakeState(
 		onState,
 		() =>
-			u.length < 8 ? { kind: "missing", line: t("makeMissingUrl") } : { kind: "ready", input: { url: u, label: l } },
-		[u, l, t],
+			u.length < 8
+				? { kind: "missing", line: t("makeMissingUrl") }
+				: !validUrl
+					? { kind: "missing", line: t("makeInvalidUrl") }
+					: { kind: "ready", input: { url: u, label: l } },
+		[u, l, t, validUrl],
 	);
 	return (
 		<RowList>
@@ -93,13 +105,29 @@ function InstanceScreen({ held }: ThingViewProps<typeof InstanceKind, ["label", 
 	const [answer, setAnswer] = useState<AnswerT | null>(null);
 	const [health, setHealth] = useState<HealthT | null>(null);
 	const [catalog, setCatalog] = useState<ProbeT[] | null>(null);
+	const [loading, setLoading] = useState(read !== undefined);
+	const [loadError, setLoadError] = useState<string | null>(null);
 
 	const load = async () => {
-		if (read === undefined) return;
+		if (read === undefined) {
+			setLoading(false);
+			return;
+		}
+		setLoading(true);
+		setLoadError(null);
+		const failures: string[] = [];
 		const h = await action.overlap((ctx) => read.health({}, ctx));
 		if (h.kind === "done") setHealth(h.value as HealthT);
+		else if (h.kind === "failed") failures.push(h.error);
 		const c = await action.overlap((ctx) => read.catalog({}, ctx));
-		if (c.kind === "done") setCatalog(((Array.isArray(c.value) ? c.value : []) as ProbeT[]) ?? []);
+		if (c.kind === "done") {
+			setCatalog(((Array.isArray(c.value) ? c.value : []) as ProbeT[]) ?? []);
+		} else if (c.kind === "failed") {
+			setCatalog(null);
+			failures.push(c.error);
+		}
+		if (failures.length) setLoadError(failures.join(" · "));
+		setLoading(false);
 	};
 	// biome-ignore lint/correctness/useExhaustiveDependencies: load once, when the read tick is there
 	useEffect(() => {
@@ -121,12 +149,26 @@ function InstanceScreen({ held }: ThingViewProps<typeof InstanceKind, ["label", 
 		<Stack gap="small">
 			<Text data-instance-label>{label || t("unnamed")}</Text>
 			<Text data-instance-url>{url}</Text>
-			{health !== null && <Text data-instance-health>{healthText(health)}</Text>}
+			{health !== null ? (
+				<Text data-instance-health>{healthText(health)}</Text>
+			) : read !== undefined && !loading ? (
+				<Text data-instance-health-unavailable>{t("healthUnavailable")}</Text>
+			) : null}
 			<Stack gap="small">
-				<Button data-tab-ask onClick={() => setTab("ask")}>
+				<Button
+					data-tab-ask
+					hierarchy={tab === "ask" ? "secondary" : "tertiary"}
+					aria-pressed={tab === "ask"}
+					onClick={() => setTab("ask")}
+				>
 					{t("tabAsk")}
 				</Button>
-				<Button data-tab-catalog onClick={() => setTab("catalog")}>
+				<Button
+					data-tab-catalog
+					hierarchy={tab === "catalog" ? "secondary" : "tertiary"}
+					aria-pressed={tab === "catalog"}
+					onClick={() => setTab("catalog")}
+				>
 					{t("tabCatalog")}
 				</Button>
 			</Stack>
@@ -138,9 +180,16 @@ function InstanceScreen({ held }: ThingViewProps<typeof InstanceKind, ["label", 
 						<>
 							<input
 								data-ask-question
+								aria-label={t("askPlaceholder")}
 								placeholder={t("askPlaceholder")}
 								value={question}
 								onChange={(e) => setQuestion(e.currentTarget.value)}
+								onKeyDown={(e) => {
+									if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+										e.preventDefault();
+										void onAsk();
+									}
+								}}
 							/>
 							<Button
 								data-ask-submit
@@ -171,8 +220,10 @@ function InstanceScreen({ held }: ThingViewProps<typeof InstanceKind, ["label", 
 				</Stack>
 			)}
 			{tab === "catalog" &&
-				(catalog === null ? (
+				(loading ? (
 					<Text>{t("catalogLoading")}</Text>
+				) : catalog === null ? (
+					<Text data-catalog-unavailable>{t("catalogUnavailable")}</Text>
 				) : catalog.length === 0 ? (
 					<Text>{t("catalogEmpty")}</Text>
 				) : (
@@ -190,7 +241,7 @@ function InstanceScreen({ held }: ThingViewProps<typeof InstanceKind, ["label", 
 						</Stack>
 					))
 				))}
-			<ErrorLine text={action.error} />
+			<ErrorLine text={loadError ?? action.error} />
 		</Stack>
 	);
 }

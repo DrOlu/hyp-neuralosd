@@ -37,6 +37,11 @@ beforeEach(async () => {
 		};
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/health")
 			return send(200, { ok: true, ready: true, degraded: false, instance: "demo", probes: 3 });
+		if (req.method === "GET" && url.pathname === "/v1/instances/bad/health") {
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end("null");
+			return;
+		}
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/menu") {
 			if (menuFails) return send(500, { error: "menu down" });
 			if (menuMalformed) return send(200, { ok: true, menu: "not-an-array" });
@@ -104,6 +109,9 @@ beforeEach(async () => {
 						refusal_reason: "no_probe_matches",
 						message: "refused (no_probe_matches): the menu cannot answer this confidently",
 					});
+				if (q === "refused with 200")
+					return send(200, { ok: true, mode: "refused", refusal_reason: "low_confidence" });
+				if (q === "boom") return send(500, { ok: false, error: "engine down" });
 				if (q === "endpoint link status")
 					return send(200, {
 						ok: true,
@@ -194,6 +202,36 @@ it("returns a refusal as a result, not an error", async () => {
 		assert.equal(a.resultsGate, "refused");
 		assert.equal(a.refusalReason, "no_probe_matches");
 		assert.equal(a.probe, undefined);
+	});
+});
+
+it("treats a 200 refusal answer as a refusal with its reason and audits it", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		const a = await ref.query!({ question: "refused with 200" }, ctx);
+		assert.equal(a.mode, "refused");
+		assert.equal(a.resultsGate, "refused");
+		assert.equal(a.refusalReason, "low_confidence");
+	});
+	const entry = JSON.parse(readFileSync(auditFile, "utf8").trim()) as { detail: string };
+	assert.match(entry.detail, /refused \(low_confidence\)/);
+});
+
+it("audits a failed ask and rejects a malformed health answer instead of reporting not-ready", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		await assert.rejects(() => ref.query!({ question: "boom" }, ctx), /HTTP 500: engine down/);
+	});
+	const entry = JSON.parse(readFileSync(auditFile, "utf8").trim()) as { detail: string };
+	assert.match(entry.detail, /failed HTTP 500: engine down/);
+	const bad = await k.thingIn(k.pi, "bad", { url: base.replace("/demo", "/bad"), label: "Bad" });
+	await k.role(k.pi, bad, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, bad, async (ref, ctx) => {
+		await assert.rejects(() => ref.health!({}, ctx), /health answered unexpected JSON/);
 	});
 });
 
