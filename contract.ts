@@ -26,8 +26,12 @@ export const Answer = obj({
 	probe: opt(str()),
 	resultsGate: str(), // passed | refused
 	refusalReason: opt(str()),
+	refusal: opt(unknown()),
 	durationMs: opt(int()),
 	results: opt(unknown()),
+	requestId: opt(str()),
+	probeCached: opt(bool()),
+	truncated: opt(unknown()),
 });
 
 /** The engine's health for this instance. */

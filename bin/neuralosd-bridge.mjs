@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
-const VERSION = "0.3.6";
+const VERSION = "0.3.8";
 const base = () => (process.env.NEURALOSD_URL ?? "http://127.0.0.1:18701").replace(/\/+$/, "");
 const apiKey = () => process.env.NEURALOSD_API_KEY ?? process.env.NEURALOSD_API_TOKEN ?? "neuralosd";
 const enc = (s) => encodeURIComponent(String(s ?? ""));
@@ -283,12 +283,14 @@ async function toolCall(name, args) {
 		if (r.status === 422 || (b.ok === false && b.code === "refused")) {
 			const refusalReason = String(b.refusal_reason ?? "refused");
 			appendAudit("neuralosd.ask", instance, `${question} -> refused (${refusalReason})`, "agent");
-			return ok({
+			const payload = {
 				instance,
 				mode: "refused",
 				resultsGate: "refused",
 				refusalReason,
-			});
+			};
+			if (b.refusal !== undefined && b.refusal !== null) payload.refusal = b.refusal;
+			return ok(payload);
 		}
 		if (r.status < 200 || r.status >= 300 || b.ok !== true)
 			return fail(`neuralOSd: ${b.error ?? `HTTP ${r.status}`}`);
@@ -303,6 +305,8 @@ async function toolCall(name, args) {
 			gate = asked.results_gate;
 		let results = b.results === undefined ? null : b.results;
 		let latency = typeof b.duration_ms === "number" ? Math.round(b.duration_ms) : undefined;
+		let probeCached = typeof b.probe_cached === "boolean" ? b.probe_cached : undefined;
+		let truncated = b.truncated !== undefined && b.truncated !== null ? b.truncated : undefined;
 		if (typeof b.request_id === "string" && b.request_id !== "") {
 			const e = await call(`/v1/instances/${enc(instance)}/requests/${enc(b.request_id)}/envelope`);
 			if (e.status >= 200 && e.status < 300 && e.body?.ok !== false) {
@@ -311,6 +315,8 @@ async function toolCall(name, args) {
 				if (typeof v.results_gate === "string" && v.results_gate !== "") gate = v.results_gate;
 				if (env.results !== undefined) results = env.results;
 				if (typeof env.latency_ms === "number") latency = Math.round(env.latency_ms);
+				if (typeof env.probe_cached === "boolean") probeCached = env.probe_cached;
+				if (env.truncated !== undefined && env.truncated !== null) truncated = env.truncated;
 			}
 		}
 		const payload = {
@@ -321,6 +327,9 @@ async function toolCall(name, args) {
 			results,
 		};
 		if (latency !== undefined) payload.durationMs = latency;
+		if (typeof b.request_id === "string" && b.request_id !== "") payload.requestId = b.request_id;
+		if (probeCached !== undefined) payload.probeCached = probeCached;
+		if (truncated !== undefined) payload.truncated = truncated;
 		const what =
 			payload.probe !== null
 				? `probe ${payload.probe}, results_gate ${payload.resultsGate}`

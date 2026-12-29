@@ -4,12 +4,12 @@ A Pi Roam plugin: every neuralOSd instance as a first-class thing — ask it, se
 
 ## What it gives you
 
-- **`hyp.neuralosd.instance`** — a thing per neuralOSd instance: state `{ url, label }` (`url` = the instance's HTTP API base, e.g. `http://127.0.0.1:18701/v1/instances/enron`).
+- **`hyp.neuralosd.instance`** — a thing per neuralOSd instance: state `{ url, label }` (`url` = the instance's HTTP API base, e.g. `http://127.0.0.1:18701/v1/instances/enron`). Tested against neuralOSd **3.11.41** (and compatible with older `/v1` serves).
 - **Server methods** (plain HTTP to `neuralosd serve`'s /v1 API):
   - `health()` → `{ ok, ready, degraded, probes }`
   - `catalog()` → the probe menu
   - `describe({ probe })` → one menu entry
-  - `query({ question })` → POST `/ask`: a verified answer (`probe`, `resultsGate`, `durationMs`, `results`) **or** an explicit refusal — `{ mode: "refused", resultsGate: "refused", refusalReason }` returned as a result, never thrown. When `/ask` refuses and the question is exactly a probe's `name` (trimmed, case-insensitive; spaces and underscores alike), it re-asks once with that probe's first trigger.
+  - `query({ question })` → POST `/ask`: a verified answer (`probe`, `resultsGate`, `durationMs`, `results`, plus `requestId`, `probeCached`, `truncated` when the engine returns them) **or** an explicit refusal — `{ mode: "refused", resultsGate: "refused", refusalReason, refusal? }` returned as a result, never thrown. `refusal` preserves neuralOSd 3.11.41's actionable refusal (`hint`, `retryable`, `next_actions`, `missing_args`, `probe_hint`). When `/ask` refuses and the question is exactly a probe's `name` (trimmed, case-insensitive; spaces and underscores alike), it re-asks once with that probe's first trigger.
 - **Ticks**: `read` (Viewer) — health, catalog, describe; `ask` (Participant) — query.
 - **Make form**: the make step (`InstanceMake` in `web.tsx`) asks for the instance **URL** and an optional **Label** (prefilled from a Make request) and reports ready/missing to the make frame — so the Add thing dialog and an agent's approved `request` can make an instance card.
 - **Ask view**: label, endpoint, a health chip (`ready · 25 probes`), a **Question** tab (text box → the answer card: `Probe`, `Results gate`, `Latency`, collapsible results; or **Refused — <reason>**) and a **Catalog** tab (the probe menu, with each probe's first five triggers under its line). Read alone hides the ask form but still shows health and the menu.

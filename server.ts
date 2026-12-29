@@ -316,11 +316,18 @@ export default defineFacet((host) => {
 						if (refused(res.status, b)) {
 							const refusalReason = String(b.refusal_reason ?? b.refusalReason ?? "refused");
 							audit(`${question} -> refused (${refusalReason})`);
-							return {
+							const out: {
+								mode: string;
+								resultsGate: string;
+								refusalReason: string;
+								refusal?: unknown;
+							} = {
 								mode: "refused",
 								resultsGate: "refused",
 								refusalReason,
 							};
+							if (b.refusal !== undefined && b.refusal !== null) out.refusal = b.refusal;
+							return out;
 						}
 						if (res.status < 200 || res.status >= 300 || b.ok !== true) {
 							const why = `HTTP ${res.status}${b.error ? `: ${String(b.error).slice(0, 200)}` : ""}`;
@@ -337,6 +344,9 @@ export default defineFacet((host) => {
 						}
 						let durationMs: number | undefined =
 							typeof b.duration_ms === "number" ? Math.round(b.duration_ms) : undefined;
+						let probeCached: boolean | undefined =
+							typeof b.probe_cached === "boolean" ? b.probe_cached : undefined;
+						let truncated: unknown = b.truncated !== undefined && b.truncated !== null ? b.truncated : undefined;
 						const rid = typeof b.request_id === "string" ? b.request_id : "";
 						if (rid !== "") {
 							try {
@@ -347,6 +357,8 @@ export default defineFacet((host) => {
 									if (typeof v.results_gate === "string" && v.results_gate !== "") gate = v.results_gate;
 									if (e.results !== undefined) results = e.results;
 									if (typeof e.latency_ms === "number") durationMs = Math.round(e.latency_ms);
+									if (typeof e.probe_cached === "boolean") probeCached = e.probe_cached;
+									if (e.truncated !== undefined && e.truncated !== null) truncated = e.truncated;
 								}
 							} catch {
 								// the ask itself answered; the envelope is a nice-to-have
@@ -358,6 +370,9 @@ export default defineFacet((host) => {
 							probe?: string;
 							durationMs?: number;
 							results?: unknown;
+							requestId?: string;
+							probeCached?: boolean;
+							truncated?: unknown;
 						} = {
 							mode: String(b.mode ?? "deterministic"),
 							resultsGate: gate,
@@ -365,6 +380,9 @@ export default defineFacet((host) => {
 						if (typeof b.probe === "string") answer.probe = b.probe;
 						if (durationMs !== undefined) answer.durationMs = durationMs;
 						if (results !== null) answer.results = results;
+						if (rid !== "") answer.requestId = rid;
+						if (probeCached !== undefined) answer.probeCached = probeCached;
+						if (truncated !== undefined) answer.truncated = truncated;
 						const what =
 							typeof answer.probe === "string"
 								? `probe ${answer.probe}, results_gate ${answer.resultsGate}`

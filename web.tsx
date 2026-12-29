@@ -24,8 +24,18 @@ type AnswerT = {
 	probe?: string;
 	resultsGate: string;
 	refusalReason?: string;
+	refusal?: unknown;
 	durationMs?: number;
 	results?: unknown;
+	requestId?: string;
+	probeCached?: boolean;
+	truncated?: unknown;
+};
+type RefusalT = {
+	hint?: unknown;
+	retryable?: unknown;
+	next_actions?: unknown;
+	missing_args?: unknown;
 };
 type HealthT = { ok: boolean; ready: boolean; degraded: boolean; probes: number };
 type ProbeT = { name?: string; description?: string; triggers?: string[] };
@@ -203,11 +213,60 @@ function InstanceScreen({ held }: ThingViewProps<typeof InstanceKind, ["label", 
 					)}
 					{answer !== null &&
 						(answer.mode === "refused" ? (
-							<Text data-answer-refused>{`${t("refused")} — ${answer.refusalReason ?? "refused"}`}</Text>
+							<Stack gap="small">
+								<Text data-answer-refused>{`${t("refused")} — ${answer.refusalReason ?? "refused"}`}</Text>
+								{(() => {
+									const r =
+										answer.refusal !== null && typeof answer.refusal === "object"
+											? (answer.refusal as RefusalT)
+											: null;
+									if (r === null) return null;
+									const hint = typeof r.hint === "string" ? r.hint.trim() : "";
+									const missing = Array.isArray(r.missing_args)
+										? r.missing_args
+												.map((m) =>
+													m !== null &&
+													typeof m === "object" &&
+													typeof (m as { name?: unknown }).name === "string"
+														? (m as { name: string }).name
+														: "",
+												)
+												.filter((x) => x !== "")
+										: [];
+									const next = Array.isArray(r.next_actions)
+										? r.next_actions.filter((x): x is string => typeof x === "string" && x !== "")
+										: [];
+									return (
+										<>
+											{hint !== "" && <Text data-answer-refusal-hint>{`${t("refusalHint")}: ${hint}`}</Text>}
+											{missing.length > 0 && (
+												<Text
+													data-answer-refusal-missing
+												>{`${t("refusalMissing")}: ${missing.join(", ")}`}</Text>
+											)}
+											{next.length > 0 && (
+												<Text data-answer-refusal-next>{`${t("refusalNext")}: ${next.join(", ")}`}</Text>
+											)}
+										</>
+									);
+								})()}
+							</Stack>
 						) : (
 							<Stack gap="small">
 								<Text data-answer-probe>{`${t("probe")}: ${answer.probe ?? "—"}`}</Text>
 								<Text data-answer-gate>{`${t("gate")}: ${answer.resultsGate}`}</Text>
+								{answer.probeCached === true && <Text data-answer-cached>{t("probeCached")}</Text>}
+								{answer.truncated !== undefined && answer.truncated !== null && (
+									<Text data-answer-truncated>
+										{`${t("truncated")}${
+											answer.truncated !== null &&
+											typeof answer.truncated === "object" &&
+											typeof (answer.truncated as { why?: unknown }).why === "string"
+												? ` (${(answer.truncated as { why: string }).why})`
+												: ""
+										}`}
+									</Text>
+								)}
 								{answer.durationMs !== undefined && (
 									<Text data-answer-latency>{`${t("latency")}: ${answer.durationMs} ms`}</Text>
 								)}

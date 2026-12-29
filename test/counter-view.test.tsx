@@ -53,14 +53,35 @@ beforeEach(async () => {
 					describe: async () => ({}),
 					query: async ({ question }: { question: string }) =>
 						question.includes("swallow")
-							? { mode: "refused", resultsGate: "refused", refusalReason: "no_probe_matches" }
-							: {
-									mode: "deterministic",
-									probe: "count_records",
-									resultsGate: "passed",
-									durationMs: 21,
-									results: [{ count: 42 }],
-								},
+							? {
+									mode: "refused",
+									resultsGate: "refused",
+									refusalReason: "no_probe_matches",
+									refusal: {
+										code: "no_probe_matches",
+										retryable: true,
+										hint: "Try a probe from the catalog",
+										next_actions: ["search", "catalog"],
+										missing_args: [{ name: "host", type: "string" }],
+									},
+								}
+							: question.includes("cached")
+								? {
+										mode: "deterministic",
+										probe: "count_records",
+										resultsGate: "passed",
+										requestId: "req_c",
+										probeCached: true,
+										truncated: { why: "row_limit" },
+										results: [{ count: 42 }],
+									}
+								: {
+										mode: "deterministic",
+										probe: "count_records",
+										resultsGate: "passed",
+										durationMs: 21,
+										results: [{ count: 42 }],
+									},
 				})),
 			],
 			builtIns: ["things", "transcript", "mentions", "preferences"],
@@ -86,11 +107,25 @@ it("shows the label, endpoint and health chip, and asks a question for the answe
 	assert.deepEqual(page.errors, []);
 });
 
-it("shows a refusal with its reason, not an error", async () => {
+it("shows a refusal with its reason, hint, missing args and next actions, not an error", async () => {
 	const input = await page.screen.findByPlaceholderText("Ask a question…");
 	await page.user.type(input, "what is the airspeed of an unladen swallow");
 	await page.user.click(await page.screen.findByRole("button", { name: "Ask" }));
 	await page.screen.findByText("Refused — no_probe_matches");
+	await page.screen.findByText("Hint: Try a probe from the catalog");
+	await page.screen.findByText("Missing: host");
+	await page.screen.findByText("Next: search, catalog");
+	assert.deepEqual(page.errors, []);
+});
+
+it("shows cached and truncated notices on a verified answer", async () => {
+	const input = await page.screen.findByPlaceholderText("Ask a question…");
+	await page.user.type(input, "cached question");
+	await page.user.click(await page.screen.findByRole("button", { name: "Ask" }));
+	await page.screen.findByText("Probe: count_records");
+	await page.screen.findByText("Results gate: passed");
+	await page.screen.findByText("Probe result cached");
+	await page.screen.findByText("Response truncated (row_limit)");
 	assert.deepEqual(page.errors, []);
 });
 

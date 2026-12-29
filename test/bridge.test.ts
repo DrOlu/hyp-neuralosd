@@ -35,6 +35,19 @@ before(async () => {
 			});
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/menu/count_records")
 			return send(200, { ok: true, probe: { name: "count_records" } });
+		if (req.method === "GET" && url.pathname === "/v1/instances/demo/requests/req_c/envelope")
+			return send(200, {
+				ok: true,
+				envelope: {
+					probe: "count_records",
+					mode: "deterministic",
+					results: [{ count: 99 }],
+					latency_ms: 4,
+					probe_cached: true,
+					truncated: { why: "row_limit" },
+					verification: { results_gate: "passed" },
+				},
+			});
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/requests/req_2/envelope")
 			return send(200, {
 				ok: true,
@@ -85,7 +98,29 @@ before(async () => {
 						duration_ms: 9,
 					});
 				if (q.includes("swallow"))
-					return send(422, { ok: false, code: "refused", refusal_reason: "no_probe_matches" });
+					return send(422, {
+						ok: false,
+						code: "refused",
+						refusal_reason: "no_probe_matches",
+						refusal: {
+							code: "no_probe_matches",
+							retryable: true,
+							hint: "Try a probe from the catalog",
+							next_actions: ["search", "catalog"],
+							missing_args: [{ name: "host", type: "string" }],
+						},
+					});
+				if (q === "cached truncated question")
+					return send(200, {
+						ok: true,
+						request_id: "req_c",
+						probe: "count_records",
+						mode: "deterministic",
+						results: [{ count: 99 }],
+						duration_ms: 4,
+						probe_cached: true,
+						truncated: { why: "row_limit" },
+					});
 				return send(200, {
 					ok: true,
 					request_id: "req_1",
@@ -189,8 +224,14 @@ it("bridges initialize, tools/list, ask (answer and refusal), catalog, describe 
 				method: "tools/call",
 				params: { name: "ask", arguments: { instance: "demo", question: "no envelope question" } },
 			},
+			{
+				jsonrpc: "2.0",
+				id: 10,
+				method: "tools/call",
+				params: { name: "ask", arguments: { instance: "demo", question: "cached truncated question" } },
+			},
 		],
-		[1, 2, 3, 4, 5, 6, 7, 8, 9],
+		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
 	);
 	const init = res.get(1) as { result: { serverInfo: { name: string }; capabilities: unknown } };
 	assert.equal(init.result.serverInfo.name, "neuralosd-bridge");
@@ -208,6 +249,13 @@ it("bridges initialize, tools/list, ask (answer and refusal), catalog, describe 
 	const ref = res.get(4) as { result: { structuredContent?: Record<string, unknown> } };
 	assert.equal(ref.result.structuredContent?.mode, "refused");
 	assert.equal(ref.result.structuredContent?.refusalReason, "no_probe_matches");
+	assert.deepEqual(ref.result.structuredContent?.refusal, {
+		code: "no_probe_matches",
+		retryable: true,
+		hint: "Try a probe from the catalog",
+		next_actions: ["search", "catalog"],
+		missing_args: [{ name: "host", type: "string" }],
+	});
 	const cat = res.get(5) as { result: { structuredContent?: { menu: unknown[] } } };
 	assert.equal(cat.result.structuredContent?.menu.length, 3);
 	const desc = res.get(6) as { result: { structuredContent?: { probe: { name?: string } } } };
@@ -220,8 +268,13 @@ it("bridges initialize, tools/list, ask (answer and refusal), catalog, describe 
 	assert.equal(reask.result.structuredContent?.resultsGate, "passed");
 	const noenv = res.get(9) as { result: { structuredContent?: Record<string, unknown> } };
 	assert.equal(noenv.result.structuredContent?.resultsGate, "unknown");
+	const meta = res.get(10) as { result: { structuredContent?: Record<string, unknown> } };
+	assert.equal(meta.result.structuredContent?.resultsGate, "passed");
+	assert.equal(meta.result.structuredContent?.requestId, "req_c");
+	assert.equal(meta.result.structuredContent?.probeCached, true);
+	assert.deepEqual(meta.result.structuredContent?.truncated, { why: "row_limit" });
 	const audit = readFileSync(auditFile, "utf8").trim().split("\n");
-	assert.equal(audit.length, 4);
+	assert.equal(audit.length, 5);
 	assert.match(audit[0] ?? "", /probe count_records, results_gate passed/);
 	assert.match(audit[1] ?? "", /refused \(no_probe_matches\)/);
 	assert.match(audit[2] ?? "", /endpoint_status -> probe endpoint_status, results_gate passed/);

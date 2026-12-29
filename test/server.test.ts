@@ -76,6 +76,20 @@ beforeEach(async () => {
 					verification: { level: "execution", executed: true, results_gate: "passed" },
 				},
 			});
+		if (req.method === "GET" && url.pathname === "/v1/instances/demo/requests/req_c/envelope")
+			return send(200, {
+				ok: true,
+				request_id: "req_c",
+				envelope: {
+					probe: "count_records",
+					mode: "deterministic",
+					results: [{ count: 99 }],
+					latency_ms: 4,
+					probe_cached: true,
+					truncated: { why: "row_limit", total: 500 },
+					verification: { level: "execution", executed: true, results_gate: "passed" },
+				},
+			});
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/requests/req_2/envelope")
 			return send(200, {
 				ok: true,
@@ -108,6 +122,26 @@ beforeEach(async () => {
 						instance: "demo",
 						refusal_reason: "no_probe_matches",
 						message: "refused (no_probe_matches): the menu cannot answer this confidently",
+						refusal: {
+							code: "no_probe_matches",
+							retryable: true,
+							hint: "Try a probe from the catalog",
+							next_actions: ["search", "catalog"],
+							missing_args: [{ name: "host", type: "string" }],
+							probe_hint: "endpoint_status",
+						},
+					});
+				if (q === "cached truncated question")
+					return send(200, {
+						ok: true,
+						request_id: "req_c",
+						instance: "demo",
+						probe: "count_records",
+						mode: "deterministic",
+						results: [{ count: 99 }],
+						duration_ms: 4,
+						probe_cached: true,
+						truncated: { why: "row_limit", total: 500 },
 					});
 				if (q === "refused with 200")
 					return send(200, { ok: true, mode: "refused", refusal_reason: "low_confidence" });
@@ -150,6 +184,14 @@ beforeEach(async () => {
 					instance: "demo",
 					refusal_reason: "no_probe_matches",
 					message: "refused (no_probe_matches): the menu cannot answer this confidently",
+					refusal: {
+						code: "no_probe_matches",
+						retryable: true,
+						hint: "Try a probe from the catalog",
+						next_actions: ["search", "catalog"],
+						missing_args: [{ name: "host", type: "string" }],
+						probe_hint: "endpoint_status",
+					},
 				});
 			});
 			return;
@@ -202,6 +244,28 @@ it("returns a refusal as a result, not an error", async () => {
 		assert.equal(a.resultsGate, "refused");
 		assert.equal(a.refusalReason, "no_probe_matches");
 		assert.equal(a.probe, undefined);
+		assert.deepEqual(a.refusal, {
+			code: "no_probe_matches",
+			retryable: true,
+			hint: "Try a probe from the catalog",
+			next_actions: ["search", "catalog"],
+			missing_args: [{ name: "host", type: "string" }],
+			probe_hint: "endpoint_status",
+		});
+	});
+});
+
+it("passes requestId, probeCached and truncated metadata through from the ask/envelope", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		const a = await ref.query!({ question: "cached truncated question" }, ctx);
+		assert.equal(a.mode, "deterministic");
+		assert.equal(a.resultsGate, "passed");
+		assert.equal(a.requestId, "req_c");
+		assert.equal(a.probeCached, true);
+		assert.deepEqual(a.truncated, { why: "row_limit", total: 500 });
 	});
 });
 

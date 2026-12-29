@@ -1,3 +1,14 @@
+## [0.3.8] - 2026-12-29
+
+- **neuralOSd 3.11.41 compatibility**: verified answers now carry `requestId`, `probeCached` and `truncated`
+  metadata from the `/ask` response/envelope; refusals preserve the new actionable `refusal` object
+  (`hint`, `retryable`, `next_actions`, `missing_args`, `probe_hint`) from HTTP 422/200-refused answers.
+- **View**: refusal cards show the engine's hint, missing arguments and next actions; verified cards show
+  probe-cache and truncation notices when present.
+- **MCP bridge**: surfaces `requestId`/`probeCached`/`truncated` and the refusal object; bridge version now
+  matches the package (0.3.8).
+- Tests: actionable refusal fields, cached/truncated envelope metadata, page refusal hints and cached/truncated cards.
+
 ## [0.3.7] - 2026-12-27
 
 - **False-positive/state fixes**: 200 answers with `mode: refused` are handled as refusals with their reason and audited;
