@@ -30,6 +30,21 @@ type AnswerT = {
 	requestId?: string;
 	probeCached?: boolean;
 	truncated?: unknown;
+	freshnessGate?: string;
+	freshness?: unknown;
+	dataAsOf?: string;
+	summary?: string;
+	headline?: unknown;
+	warnings?: unknown;
+	codeHash?: string;
+	cached?: boolean;
+	cachedAt?: string;
+	checkedAt?: string;
+	ageS?: number;
+	timeout?: boolean;
+	staleProbe?: string;
+	suggestions?: unknown;
+	audit?: unknown;
 };
 type RefusalT = {
 	hint?: unknown;
@@ -144,11 +159,11 @@ function InstanceScreen({ held }: ThingViewProps<typeof InstanceKind, ["label", 
 		void load();
 	}, []);
 
-	const onAsk = async () => {
+	const onAsk = async (refresh = false) => {
 		const q = question.trim();
 		if (q === "" || ask === undefined) return;
 		setAnswer(null);
-		const r = await action.run((ctx) => ask.query({ question: q }, ctx));
+		const r = await action.run((ctx) => ask.query(refresh ? { question: q, refresh: true } : { question: q }, ctx));
 		if (r.kind === "done") setAnswer(r.value as AnswerT);
 	};
 
@@ -209,6 +224,15 @@ function InstanceScreen({ held }: ThingViewProps<typeof InstanceKind, ["label", 
 							>
 								{t("askButton")}
 							</Button>
+							<Button
+								data-ask-refresh
+								hierarchy="tertiary"
+								pending={action.pending}
+								disabled={question.trim() === ""}
+								onClick={() => void onAsk(true)}
+							>
+								{t("askRefreshButton")}
+							</Button>
 						</>
 					)}
 					{answer !== null &&
@@ -250,11 +274,55 @@ function InstanceScreen({ held }: ThingViewProps<typeof InstanceKind, ["label", 
 										</>
 									);
 								})()}
+								{answer.staleProbe !== undefined && (
+									<Text data-answer-stale-probe>{`${t("staleAnswer")}: ${answer.staleProbe}`}</Text>
+								)}
+								{Array.isArray(answer.suggestions) && answer.suggestions.length > 0 && (
+									<Text data-answer-suggestions>
+										{`${t("suggestions")}: ${answer.suggestions
+											.map((s: unknown) =>
+												typeof s === "string"
+													? s
+													: s !== null &&
+															typeof s === "object" &&
+															typeof (s as { probe?: unknown }).probe === "string"
+														? (s as { probe: string }).probe
+														: "",
+											)
+											.filter((x) => x !== "")
+											.join(", ")}`}
+									</Text>
+								)}
 							</Stack>
 						) : (
 							<Stack gap="small">
+								{answer.summary !== undefined && <Text data-answer-summary>{answer.summary}</Text>}
 								<Text data-answer-probe>{`${t("probe")}: ${answer.probe ?? "—"}`}</Text>
 								<Text data-answer-gate>{`${t("gate")}: ${answer.resultsGate}`}</Text>
+								{(() => {
+									const f =
+										answer.freshness !== null && typeof answer.freshness === "object"
+											? (answer.freshness as { state?: unknown; age_seconds?: unknown })
+											: null;
+									const st = f !== null && typeof f.state === "string" ? f.state : "";
+									if (st === "" && answer.freshnessGate === undefined) return null;
+									const age = f !== null && typeof f.age_seconds === "number" ? ` · ${f.age_seconds}s` : "";
+									const gateTxt =
+										answer.freshnessGate !== undefined
+											? ` · ${t("freshnessGate")}: ${answer.freshnessGate}`
+											: "";
+									return (
+										<Text data-answer-freshness>{`${t("freshness")}: ${st || "?"}${gateTxt}${age}`}</Text>
+									);
+								})()}
+								{answer.dataAsOf !== undefined && (
+									<Text data-answer-data-asof>{`${t("dataAsOf")}: ${answer.dataAsOf}`}</Text>
+								)}
+								{answer.cached === true && <Text data-answer-cache>{t("cachedAnswer")}</Text>}
+								{answer.timeout === true && <Text data-answer-timeout>{t("timedOut")}</Text>}
+								{Array.isArray(answer.warnings) && answer.warnings.length > 0 && (
+									<Text data-answer-warnings>{`${t("warnings")}: ${answer.warnings.length}`}</Text>
+								)}
 								{answer.probeCached === true && <Text data-answer-cached>{t("probeCached")}</Text>}
 								{answer.truncated !== undefined && answer.truncated !== null && (
 									<Text data-answer-truncated>

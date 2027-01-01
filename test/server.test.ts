@@ -20,6 +20,7 @@ let engine: Server;
 let base = "";
 let auditFile = "";
 let askCalls: string[] = [];
+let askBodies: Array<{ question?: string; refresh?: boolean }> = [];
 let menuFails = false;
 let menuMalformed = false;
 
@@ -27,6 +28,7 @@ beforeEach(async () => {
 	auditFile = join(mkdtempSync(join(tmpdir(), "nosd-audit-")), "events.jsonl");
 	process.env.OLU_AUDIT_EVENTS = auditFile;
 	askCalls = [];
+	askBodies = [];
 	menuFails = false;
 	menuMalformed = false;
 	engine = createServer((req, res) => {
@@ -90,6 +92,32 @@ beforeEach(async () => {
 					verification: { level: "execution", executed: true, results_gate: "passed" },
 				},
 			});
+		if (req.method === "GET" && url.pathname === "/v1/instances/demo/requests/req_f/envelope")
+			return send(200, {
+				ok: true,
+				request_id: "req_f",
+				envelope: {
+					probe: "count_records",
+					mode: "deterministic",
+					results: [{ count: 42 }],
+					latency_ms: 11,
+					verification: { level: "execution", executed: true, results_gate: "passed", freshness_gate: "passed" },
+					freshness: { state: "fresh", age_seconds: 5, max_age_s: 86400, checked_at: "2027-01-01T00:00:00Z" },
+					data_as_of: "2026-12-31T00:00:00+01:00",
+					summary: "Count is 42",
+					headline: { count: 42 },
+					warnings: [{ code: "naive_timestamp", path: "results[0].x" }],
+					code_hash: "abc123",
+					cached: false,
+					cached_at: "2027-01-01T00:00:00Z",
+					checked_at: "2027-01-01T00:00:02Z",
+					age_s: 3,
+					timeout: false,
+					audit: { seq: 7, hash: "h" },
+					lineage: { probe: "count_records" },
+					plugin_effects: [{ plugin: "p", effect: "transform" }],
+				},
+			});
 		if (req.method === "GET" && url.pathname === "/v1/instances/demo/requests/req_2/envelope")
 			return send(200, {
 				ok: true,
@@ -108,8 +136,10 @@ beforeEach(async () => {
 				raw += c;
 			});
 			req.on("end", () => {
-				const q = String((JSON.parse(raw === "" ? "{}" : raw) as { question?: string }).question ?? "");
+				const parsed = JSON.parse(raw === "" ? "{}" : raw) as { question?: string; refresh?: boolean };
+				const q = String(parsed.question ?? "");
 				askCalls.push(q);
+				askBodies.push(parsed);
 				const key = q
 					.trim()
 					.toLowerCase()
@@ -130,6 +160,36 @@ beforeEach(async () => {
 							missing_args: [{ name: "host", type: "string" }],
 							probe_hint: "endpoint_status",
 						},
+					});
+				if (q === "fresh answer question")
+					return send(200, {
+						ok: true,
+						request_id: "req_f",
+						instance: "demo",
+						probe: "count_records",
+						mode: "deterministic",
+						results: [{ count: 42 }],
+						duration_ms: 11,
+					});
+				if (q === "stale refusal question")
+					return send(422, {
+						ok: false,
+						code: "refused",
+						mode: "refused",
+						refusal_reason: "stale_data",
+						stale_probe: "availability_today",
+						freshness: { state: "stale", age_seconds: 4773600 },
+						data_as_of: "2026-10-29T00:00:00+01:00",
+						verification: { level: "execution", executed: true, results_gate: "passed", freshness_gate: "stale" },
+						suggestions: [
+							{
+								probe: "availability_today",
+								description: "Availability today",
+								score: 2.1,
+								trigger_hint: "availability today",
+							},
+						],
+						error: "refused (stale_data)",
 					});
 				if (q === "cached truncated question")
 					return send(200, {
@@ -267,6 +327,74 @@ it("passes requestId, probeCached and truncated metadata through from the ask/en
 		assert.equal(a.probeCached, true);
 		assert.deepEqual(a.truncated, { why: "row_limit", total: 500 });
 	});
+});
+
+it("passes freshness, summary, warnings, cache, audit and lineage metadata from the envelope", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		const a = await ref.query!({ question: "fresh answer question" }, ctx);
+		assert.equal(a.mode, "deterministic");
+		assert.equal(a.resultsGate, "passed");
+		assert.equal(a.freshnessGate, "passed");
+		assert.deepEqual(a.freshness, {
+			state: "fresh",
+			age_seconds: 5,
+			max_age_s: 86400,
+			checked_at: "2027-01-01T00:00:00Z",
+		});
+		assert.equal(a.dataAsOf, "2026-12-31T00:00:00+01:00");
+		assert.equal(a.summary, "Count is 42");
+		assert.deepEqual(a.headline, { count: 42 });
+		assert.deepEqual(a.warnings, [{ code: "naive_timestamp", path: "results[0].x" }]);
+		assert.equal(a.codeHash, "abc123");
+		assert.equal(a.cached, false);
+		assert.equal(a.cachedAt, "2027-01-01T00:00:00Z");
+		assert.equal(a.checkedAt, "2027-01-01T00:00:02Z");
+		assert.equal(a.ageS, 3);
+		assert.equal(a.timeout, false);
+		assert.deepEqual(a.audit, { seq: 7, hash: "h" });
+		assert.deepEqual(a.lineage, { probe: "count_records" });
+		assert.deepEqual(a.pluginEffects, [{ plugin: "p", effect: "transform" }]);
+	});
+});
+
+it("passes stale refusal freshness, staleProbe and suggestions through", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		const a = await ref.query!({ question: "stale refusal question" }, ctx);
+		assert.equal(a.mode, "refused");
+		assert.equal(a.resultsGate, "refused");
+		assert.equal(a.refusalReason, "stale_data");
+		assert.equal(a.freshnessGate, "stale");
+		assert.equal(a.staleProbe, "availability_today");
+		assert.equal(a.dataAsOf, "2026-10-29T00:00:00+01:00");
+		assert.deepEqual(a.freshness, { state: "stale", age_seconds: 4773600 });
+		assert.deepEqual(a.suggestions, [
+			{
+				probe: "availability_today",
+				description: "Availability today",
+				score: 2.1,
+				trigger_hint: "availability today",
+			},
+		]);
+	});
+});
+
+it("passes refresh=true in the ask body when asked to refresh", async () => {
+	const ann = await k.person("Ann");
+	const inst = await k.thingIn(k.pi, "demo", { url: base, label: "Demo" });
+	await k.role(k.pi, inst, { kind: "person", person: ann.person }, "participant");
+	await k.holding(ann, k.pi, inst, async (ref, ctx) => {
+		await ref.query!({ question: "how many records are there", refresh: true }, ctx);
+		await ref.query!({ question: "how many records are there" }, ctx);
+	});
+	assert.equal(askBodies[0]?.refresh, true);
+	assert.equal(askBodies[0]?.question, "how many records are there");
+	assert.equal(askBodies[1]?.refresh, undefined);
 });
 
 it("treats a 200 refusal answer as a refusal with its reason and audits it", async () => {

@@ -1,3 +1,15 @@
+## [0.4.0] - 2027-01-01
+
+- **neuralOSd 3.12.0 compatibility** (3.11.42–3.12.0 envelope additions): verified answers and refusals now carry the
+  freshness contract (`freshnessGate`, `freshness`, `dataAsOf`, `staleProbe`), `summary`/`headline`, `warnings`,
+  `codeHash`, the cache fields (`cached`, `cachedAt`, `checkedAt`, `ageS`), `timeout`, `suggestions`, `audit`,
+  `lineage` and `pluginEffects` when the engine returns them.
+- `query` accepts `refresh: true` (sent in the POST body) to bypass the ask cache; the Ask view adds an **Ask (fresh)** button.
+- **View**: summary line, freshness/data-as-of notices, cached answer, timed-out notice, warnings count; refusals show
+  `staleProbe` and `suggestions`.
+- **MCP bridge** (version 0.4.0): `ask` takes `refresh` and surfaces the same 3.11.42+/3.12 metadata and refusal extras.
+- Docs updated to neuralOSd 3.12.0.
+
 ## [0.3.8] - 2026-12-29
 
 - **neuralOSd 3.11.41 compatibility**: verified answers now carry `requestId`, `probeCached` and `truncated`

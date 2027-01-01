@@ -32,6 +32,24 @@ export const Answer = obj({
 	requestId: opt(str()),
 	probeCached: opt(bool()),
 	truncated: opt(unknown()),
+	// neuralOSd 3.11.42+ freshness / metadata / cache and envelope additions
+	freshnessGate: opt(str()),
+	freshness: opt(unknown()),
+	dataAsOf: opt(str()),
+	summary: opt(str()),
+	headline: opt(unknown()),
+	warnings: opt(unknown()),
+	codeHash: opt(str()),
+	cached: opt(bool()),
+	cachedAt: opt(str()),
+	checkedAt: opt(str()),
+	ageS: opt(int()),
+	timeout: opt(bool()),
+	staleProbe: opt(str()),
+	suggestions: opt(unknown()),
+	audit: opt(unknown()),
+	lineage: opt(unknown()),
+	pluginEffects: opt(unknown()),
 });
 
 /** The engine's health for this instance. */
@@ -45,7 +63,7 @@ export const InstanceKind = neuralosdPlugin.thing("instance", {
 	input: obj({ url: str({ min: 8, max: 500 }), label: opt(str({ max: 120 })) }),
 	methods: {
 		/** Asks one natural-language question; answers a verified answer or an explicit refusal. */
-		query: method(obj({ question: str({ min: 1, max: 500 }) }), Answer),
+		query: method(obj({ question: str({ min: 1, max: 500 }), refresh: opt(bool()) }), Answer),
 		/** The probe menu (catalog) as JSON. */
 		catalog: method(obj({}), unknown()),
 		/** One probe of the menu, by name. */

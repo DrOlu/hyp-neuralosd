@@ -19,6 +19,7 @@ function Page() {
 }
 
 let page: PageStandIns;
+let lastQuery: { question: string; refresh?: boolean } | null = null;
 beforeEach(async () => {
 	const url = standInValue<string>("http://127.0.0.1:18701/v1/instances/demo");
 	const label = standInValue<string>("demo");
@@ -51,37 +52,70 @@ beforeEach(async () => {
 						{ name: "peek", description: "Shows the first records." },
 					],
 					describe: async () => ({}),
-					query: async ({ question }: { question: string }) =>
-						question.includes("swallow")
-							? {
-									mode: "refused",
-									resultsGate: "refused",
-									refusalReason: "no_probe_matches",
-									refusal: {
-										code: "no_probe_matches",
-										retryable: true,
-										hint: "Try a probe from the catalog",
-										next_actions: ["search", "catalog"],
-										missing_args: [{ name: "host", type: "string" }],
-									},
-								}
-							: question.includes("cached")
-								? {
-										mode: "deterministic",
-										probe: "count_records",
-										resultsGate: "passed",
-										requestId: "req_c",
-										probeCached: true,
-										truncated: { why: "row_limit" },
-										results: [{ count: 42 }],
-									}
-								: {
-										mode: "deterministic",
-										probe: "count_records",
-										resultsGate: "passed",
-										durationMs: 21,
-										results: [{ count: 42 }],
-									},
+					query: async ({ question, refresh }: { question: string; refresh?: boolean }) => {
+						lastQuery = { question, refresh };
+						if (refresh === true)
+							return {
+								mode: "deterministic",
+								probe: "count_records",
+								resultsGate: "passed",
+								summary: "Refreshed 42",
+								results: [{ count: 42 }],
+							};
+						if (question.includes("swallow"))
+							return {
+								mode: "refused",
+								resultsGate: "refused",
+								refusalReason: "no_probe_matches",
+								refusal: {
+									code: "no_probe_matches",
+									retryable: true,
+									hint: "Try a probe from the catalog",
+									next_actions: ["search", "catalog"],
+									missing_args: [{ name: "host", type: "string" }],
+								},
+							};
+						if (question.includes("fresh metadata"))
+							return {
+								mode: "deterministic",
+								probe: "count_records",
+								resultsGate: "passed",
+								freshnessGate: "passed",
+								freshness: { state: "fresh", age_seconds: 5 },
+								dataAsOf: "2026-12-31T00:00:00+01:00",
+								summary: "Count is 42",
+								cached: true,
+								warnings: [{ code: "naive_timestamp" }],
+								results: [{ count: 42 }],
+							};
+						if (question.includes("stale refusal"))
+							return {
+								mode: "refused",
+								resultsGate: "refused",
+								refusalReason: "stale_data",
+								freshnessGate: "stale",
+								staleProbe: "availability_today",
+								dataAsOf: "2026-10-29T00:00:00+01:00",
+								suggestions: [{ probe: "availability_today" }],
+							};
+						if (question.includes("cached"))
+							return {
+								mode: "deterministic",
+								probe: "count_records",
+								resultsGate: "passed",
+								requestId: "req_c",
+								probeCached: true,
+								truncated: { why: "row_limit" },
+								results: [{ count: 42 }],
+							};
+						return {
+							mode: "deterministic",
+							probe: "count_records",
+							resultsGate: "passed",
+							durationMs: 21,
+							results: [{ count: 42 }],
+						};
+					},
 				})),
 			],
 			builtIns: ["things", "transcript", "mentions", "preferences"],
@@ -152,5 +186,36 @@ it("with Read alone, shows the catalog but no ask form", async () => {
 	await waitFor(() => assert.ok(page.screen.queryByPlaceholderText("Ask a question…") === null));
 	await page.user.click(await page.screen.findByRole("button", { name: "Catalog" }));
 	await page.screen.findByText(/count_records — Counts the records\./);
+	assert.deepEqual(page.errors, []);
+});
+
+it("shows freshness, summary, warnings and cache metadata on a verified answer", async () => {
+	const input = await page.screen.findByPlaceholderText("Ask a question…");
+	await page.user.type(input, "fresh metadata question");
+	await page.user.click(await page.screen.findByRole("button", { name: "Ask" }));
+	await page.screen.findByText("Count is 42");
+	await page.screen.findByText("Freshness: fresh · Freshness gate: passed · 5s");
+	await page.screen.findByText("Data as of: 2026-12-31T00:00:00+01:00");
+	await page.screen.findByText("Answer cached");
+	await page.screen.findByText("Warnings: 1");
+	assert.deepEqual(page.errors, []);
+});
+
+it("shows stale refusal details and suggestions", async () => {
+	const input = await page.screen.findByPlaceholderText("Ask a question…");
+	await page.user.type(input, "stale refusal question");
+	await page.user.click(await page.screen.findByRole("button", { name: "Ask" }));
+	await page.screen.findByText("Refused — stale_data");
+	await page.screen.findByText("Stale data: availability_today");
+	await page.screen.findByText("Suggestions: availability_today");
+	assert.deepEqual(page.errors, []);
+});
+
+it("the Ask (fresh) button asks with refresh: true", async () => {
+	const input = await page.screen.findByPlaceholderText("Ask a question…");
+	await page.user.type(input, "how many records are there");
+	await page.user.click(await page.screen.findByRole("button", { name: "Ask (fresh)" }));
+	await page.screen.findByText("Refreshed 42");
+	assert.equal(lastQuery?.refresh, true);
 	assert.deepEqual(page.errors, []);
 });

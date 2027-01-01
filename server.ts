@@ -277,7 +277,7 @@ export default defineFacet((host) => {
 					if (status < 200 || status >= 300) throw new Error(`neuralOSd: probe ${probe} answered HTTP ${status}`);
 					return body.probe ?? body;
 				},
-				query: async ({ question }) => {
+				query: async ({ question, refresh }: { question: string; refresh?: boolean }) => {
 					let audited = false;
 					const audit = (detail: string) => {
 						if (audited) return;
@@ -287,7 +287,9 @@ export default defineFacet((host) => {
 					const refused = (status: number, b: Json) =>
 						status === 422 || (b.ok === false && b.code === "refused") || b.mode === "refused";
 					try {
-						let res = await post("/ask", { question });
+						const askBody = (text: string) =>
+							refresh === true ? { question: text, refresh: true } : { question: text };
+						let res = await post("/ask", askBody(question));
 						let b = res.body;
 						// The menu names probes in snake_case, but the router matches trigger phrases, not names:
 						// a question that is exactly a probe's name is re-asked with that probe's first trigger.
@@ -309,7 +311,7 @@ export default defineFacet((host) => {
 									? (hit.triggers[0] as string)
 									: undefined;
 							if (trigger !== undefined) {
-								res = await post("/ask", { question: trigger });
+								res = await post("/ask", askBody(trigger));
 								b = res.body;
 							}
 						}
@@ -321,12 +323,30 @@ export default defineFacet((host) => {
 								resultsGate: string;
 								refusalReason: string;
 								refusal?: unknown;
+								freshnessGate?: string;
+								freshness?: unknown;
+								dataAsOf?: string;
+								staleProbe?: string;
+								suggestions?: unknown;
+								warnings?: unknown;
+								audit?: unknown;
+								codeHash?: string;
 							} = {
 								mode: "refused",
 								resultsGate: "refused",
 								refusalReason,
 							};
 							if (b.refusal !== undefined && b.refusal !== null) out.refusal = b.refusal;
+							const vf = (b.verification ?? {}) as Json;
+							if (typeof vf.freshness_gate === "string" && vf.freshness_gate !== "")
+								out.freshnessGate = vf.freshness_gate;
+							if (b.freshness !== undefined && b.freshness !== null) out.freshness = b.freshness;
+							if (typeof b.data_as_of === "string" && b.data_as_of !== "") out.dataAsOf = b.data_as_of;
+							if (typeof b.stale_probe === "string" && b.stale_probe !== "") out.staleProbe = b.stale_probe;
+							if (b.suggestions !== undefined && b.suggestions !== null) out.suggestions = b.suggestions;
+							if (b.warnings !== undefined && b.warnings !== null) out.warnings = b.warnings;
+							if (b.audit !== undefined && b.audit !== null) out.audit = b.audit;
+							if (typeof b.code_hash === "string" && b.code_hash !== "") out.codeHash = b.code_hash;
 							return out;
 						}
 						if (res.status < 200 || res.status >= 300 || b.ok !== true) {
@@ -347,12 +367,14 @@ export default defineFacet((host) => {
 						let probeCached: boolean | undefined =
 							typeof b.probe_cached === "boolean" ? b.probe_cached : undefined;
 						let truncated: unknown = b.truncated !== undefined && b.truncated !== null ? b.truncated : undefined;
+						let envelope: Json | undefined;
 						const rid = typeof b.request_id === "string" ? b.request_id : "";
 						if (rid !== "") {
 							try {
 								const env = await get(`/requests/${encodeURIComponent(rid)}/envelope`);
 								if (env.status >= 200 && env.status < 300 && env.body.ok !== false) {
 									const e = (env.body.envelope ?? {}) as Json;
+									envelope = e;
 									const v = (e.verification ?? {}) as Json;
 									if (typeof v.results_gate === "string" && v.results_gate !== "") gate = v.results_gate;
 									if (e.results !== undefined) results = e.results;
@@ -364,6 +386,45 @@ export default defineFacet((host) => {
 								// the ask itself answered; the envelope is a nice-to-have
 							}
 						}
+						const pick = (key: string): unknown =>
+							envelope !== undefined && envelope[key] !== undefined ? envelope[key] : b[key];
+						const pickStr = (key: string): string | undefined => {
+							const v = pick(key);
+							return typeof v === "string" && v !== "" ? v : undefined;
+						};
+						const pickBool = (key: string): boolean | undefined => {
+							const v = pick(key);
+							return typeof v === "boolean" ? v : undefined;
+						};
+						const pickNum = (key: string): number | undefined => {
+							const v = pick(key);
+							return typeof v === "number" ? Math.round(v) : undefined;
+						};
+						let freshnessGate: string | undefined;
+						for (const src of [b, envelope]) {
+							if (src === undefined) continue;
+							const v = src.verification;
+							if (v !== null && typeof v === "object") {
+								const fg = (v as Json).freshness_gate;
+								if (typeof fg === "string" && fg !== "") freshnessGate = fg;
+							}
+						}
+						const freshness = pick("freshness");
+						const dataAsOf = pickStr("data_as_of");
+						const summary = pickStr("summary");
+						const headline = pick("headline");
+						const warnings = pick("warnings");
+						const codeHash = pickStr("code_hash");
+						const cached = pickBool("cached");
+						const cachedAt = pickStr("cached_at");
+						const checkedAt = pickStr("checked_at");
+						const ageS = pickNum("age_s");
+						const timeout = pickBool("timeout");
+						const staleProbe = pickStr("stale_probe");
+						const suggestions = pick("suggestions");
+						const auditRef = pick("audit");
+						const lineage = pick("lineage");
+						const pluginEffects = pick("plugin_effects");
 						const answer: {
 							mode: string;
 							resultsGate: string;
@@ -373,6 +434,23 @@ export default defineFacet((host) => {
 							requestId?: string;
 							probeCached?: boolean;
 							truncated?: unknown;
+							freshnessGate?: string;
+							freshness?: unknown;
+							dataAsOf?: string;
+							summary?: string;
+							headline?: unknown;
+							warnings?: unknown;
+							codeHash?: string;
+							cached?: boolean;
+							cachedAt?: string;
+							checkedAt?: string;
+							ageS?: number;
+							timeout?: boolean;
+							staleProbe?: string;
+							suggestions?: unknown;
+							audit?: unknown;
+							lineage?: unknown;
+							pluginEffects?: unknown;
 						} = {
 							mode: String(b.mode ?? "deterministic"),
 							resultsGate: gate,
@@ -383,6 +461,23 @@ export default defineFacet((host) => {
 						if (rid !== "") answer.requestId = rid;
 						if (probeCached !== undefined) answer.probeCached = probeCached;
 						if (truncated !== undefined) answer.truncated = truncated;
+						if (freshnessGate !== undefined) answer.freshnessGate = freshnessGate;
+						if (freshness !== undefined && freshness !== null) answer.freshness = freshness;
+						if (dataAsOf !== undefined) answer.dataAsOf = dataAsOf;
+						if (summary !== undefined) answer.summary = summary;
+						if (headline !== undefined && headline !== null) answer.headline = headline;
+						if (warnings !== undefined && warnings !== null) answer.warnings = warnings;
+						if (codeHash !== undefined) answer.codeHash = codeHash;
+						if (cached !== undefined) answer.cached = cached;
+						if (cachedAt !== undefined) answer.cachedAt = cachedAt;
+						if (checkedAt !== undefined) answer.checkedAt = checkedAt;
+						if (ageS !== undefined) answer.ageS = ageS;
+						if (timeout !== undefined) answer.timeout = timeout;
+						if (staleProbe !== undefined) answer.staleProbe = staleProbe;
+						if (suggestions !== undefined && suggestions !== null) answer.suggestions = suggestions;
+						if (auditRef !== undefined && auditRef !== null) answer.audit = auditRef;
+						if (lineage !== undefined && lineage !== null) answer.lineage = lineage;
+						if (pluginEffects !== undefined && pluginEffects !== null) answer.pluginEffects = pluginEffects;
 						const what =
 							typeof answer.probe === "string"
 								? `probe ${answer.probe}, results_gate ${answer.resultsGate}`

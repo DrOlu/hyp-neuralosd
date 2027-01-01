@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
-const VERSION = "0.3.8";
+const VERSION = "0.4.0";
 const base = () => (process.env.NEURALOSD_URL ?? "http://127.0.0.1:18701").replace(/\/+$/, "");
 const apiKey = () => process.env.NEURALOSD_API_KEY ?? process.env.NEURALOSD_API_TOKEN ?? "neuralosd";
 const enc = (s) => encodeURIComponent(String(s ?? ""));
@@ -186,6 +186,7 @@ const TOOLS = [
 			properties: {
 				instance: { type: "string", description: "instance name, e.g. chinook" },
 				question: { type: "string", description: "the question in plain words" },
+				refresh: { type: "boolean", description: "bypass the ask cache and re-run the probe (neuralOSd 3.11.43+)" },
 			},
 			required: ["instance", "question"],
 		},
@@ -254,11 +255,12 @@ async function toolCall(name, args) {
 		const question = String(a.question ?? "").trim();
 		if (question === "") return fail("ask: needs a question");
 		const askUrl = `/v1/instances/${enc(instance)}/ask`;
+		const refresh = a.refresh === true;
 		const ask = (text) =>
 			call(askUrl, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ question: text }),
+				body: JSON.stringify(refresh ? { question: text, refresh: true } : { question: text }),
 			});
 		let r = await ask(question);
 		let b = r.body;
@@ -290,6 +292,16 @@ async function toolCall(name, args) {
 				refusalReason,
 			};
 			if (b.refusal !== undefined && b.refusal !== null) payload.refusal = b.refusal;
+			const vf = b.verification && typeof b.verification === "object" ? b.verification : {};
+			if (typeof vf.freshness_gate === "string" && vf.freshness_gate !== "")
+				payload.freshnessGate = vf.freshness_gate;
+			if (b.freshness !== undefined && b.freshness !== null) payload.freshness = b.freshness;
+			if (typeof b.data_as_of === "string" && b.data_as_of !== "") payload.dataAsOf = b.data_as_of;
+			if (typeof b.stale_probe === "string" && b.stale_probe !== "") payload.staleProbe = b.stale_probe;
+			if (b.suggestions !== undefined && b.suggestions !== null) payload.suggestions = b.suggestions;
+			if (b.warnings !== undefined && b.warnings !== null) payload.warnings = b.warnings;
+			if (b.audit !== undefined && b.audit !== null) payload.audit = b.audit;
+			if (typeof b.code_hash === "string" && b.code_hash !== "") payload.codeHash = b.code_hash;
 			return ok(payload);
 		}
 		if (r.status < 200 || r.status >= 300 || b.ok !== true)
@@ -307,10 +319,12 @@ async function toolCall(name, args) {
 		let latency = typeof b.duration_ms === "number" ? Math.round(b.duration_ms) : undefined;
 		let probeCached = typeof b.probe_cached === "boolean" ? b.probe_cached : undefined;
 		let truncated = b.truncated !== undefined && b.truncated !== null ? b.truncated : undefined;
+		let envelope;
 		if (typeof b.request_id === "string" && b.request_id !== "") {
 			const e = await call(`/v1/instances/${enc(instance)}/requests/${enc(b.request_id)}/envelope`);
 			if (e.status >= 200 && e.status < 300 && e.body?.ok !== false) {
 				const env = e.body?.envelope || {};
+				envelope = env;
 				const v = env.verification || {};
 				if (typeof v.results_gate === "string" && v.results_gate !== "") gate = v.results_gate;
 				if (env.results !== undefined) results = env.results;
@@ -319,6 +333,36 @@ async function toolCall(name, args) {
 				if (env.truncated !== undefined && env.truncated !== null) truncated = env.truncated;
 			}
 		}
+		const pick = (key) => (envelope !== undefined && envelope[key] !== undefined ? envelope[key] : b[key]);
+		const pickStr = (key) => {
+			const v = pick(key);
+			return typeof v === "string" && v !== "" ? v : undefined;
+		};
+		const pickBool = (key) => (typeof pick(key) === "boolean" ? pick(key) : undefined);
+		const pickNum = (key) => (typeof pick(key) === "number" ? Math.round(pick(key)) : undefined);
+		let freshnessGate;
+		for (const src of [b, envelope]) {
+			if (src === undefined) continue;
+			const v = src.verification;
+			if (v !== null && typeof v === "object" && typeof v.freshness_gate === "string" && v.freshness_gate !== "")
+				freshnessGate = v.freshness_gate;
+		}
+		const freshness = pick("freshness");
+		const dataAsOf = pickStr("data_as_of");
+		const summary = pickStr("summary");
+		const headline = pick("headline");
+		const warnings = pick("warnings");
+		const codeHash = pickStr("code_hash");
+		const cached = pickBool("cached");
+		const cachedAt = pickStr("cached_at");
+		const checkedAt = pickStr("checked_at");
+		const ageS = pickNum("age_s");
+		const timeout = pickBool("timeout");
+		const staleProbe = pickStr("stale_probe");
+		const suggestions = pick("suggestions");
+		const audit = pick("audit");
+		const lineage = pick("lineage");
+		const pluginEffects = pick("plugin_effects");
 		const payload = {
 			instance,
 			probe: b.probe === undefined ? null : b.probe,
@@ -330,6 +374,23 @@ async function toolCall(name, args) {
 		if (typeof b.request_id === "string" && b.request_id !== "") payload.requestId = b.request_id;
 		if (probeCached !== undefined) payload.probeCached = probeCached;
 		if (truncated !== undefined) payload.truncated = truncated;
+		if (freshnessGate !== undefined) payload.freshnessGate = freshnessGate;
+		if (freshness !== undefined && freshness !== null) payload.freshness = freshness;
+		if (dataAsOf !== undefined) payload.dataAsOf = dataAsOf;
+		if (summary !== undefined) payload.summary = summary;
+		if (headline !== undefined && headline !== null) payload.headline = headline;
+		if (warnings !== undefined && warnings !== null) payload.warnings = warnings;
+		if (codeHash !== undefined) payload.codeHash = codeHash;
+		if (cached !== undefined) payload.cached = cached;
+		if (cachedAt !== undefined) payload.cachedAt = cachedAt;
+		if (checkedAt !== undefined) payload.checkedAt = checkedAt;
+		if (ageS !== undefined) payload.ageS = ageS;
+		if (timeout !== undefined) payload.timeout = timeout;
+		if (staleProbe !== undefined) payload.staleProbe = staleProbe;
+		if (suggestions !== undefined && suggestions !== null) payload.suggestions = suggestions;
+		if (audit !== undefined && audit !== null) payload.audit = audit;
+		if (lineage !== undefined && lineage !== null) payload.lineage = lineage;
+		if (pluginEffects !== undefined && pluginEffects !== null) payload.pluginEffects = pluginEffects;
 		const what =
 			payload.probe !== null
 				? `probe ${payload.probe}, results_gate ${payload.resultsGate}`
