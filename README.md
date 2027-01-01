@@ -4,7 +4,7 @@ A Pi Roam plugin: every neuralOSd instance as a first-class thing — ask it, se
 
 ## What it gives you
 
-- **`hyp.neuralosd.instance`** — a thing per neuralOSd instance: state `{ url, label }` (`url` = the instance's HTTP API base, e.g. `http://127.0.0.1:18701/v1/instances/enron`). Tested against neuralOSd **3.12.0** (and compatible with older `/v1` serves).
+- **`hyp.neuralosd.instance`** — a thing per neuralOSd instance: state `{ url, label }` (`url` = the instance's HTTP API base, e.g. `http://127.0.0.1:18701/v1/instances/enron`). Tested against neuralOSd **3.12.1** (and compatible with older `/v1` serves).
 - **Server methods** (plain HTTP to `neuralosd serve`'s /v1 API):
   - `health()` → `{ ok, ready, degraded, probes }`
   - `catalog()` → the probe menu

@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
-const VERSION = "0.4.0";
+const VERSION = "0.4.1";
 const base = () => (process.env.NEURALOSD_URL ?? "http://127.0.0.1:18701").replace(/\/+$/, "");
 const apiKey = () => process.env.NEURALOSD_API_KEY ?? process.env.NEURALOSD_API_TOKEN ?? "neuralosd";
 const enc = (s) => encodeURIComponent(String(s ?? ""));

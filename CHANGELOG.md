@@ -1,3 +1,7 @@
+## [0.4.1] - 2027-01-01
+
+- Verified against neuralOSd **3.12.1** (documentation map, ruff/pyflakes quality gate and source cleanup; no API changes).
+
 ## [0.4.0] - 2027-01-01
 
 - **neuralOSd 3.12.0 compatibility** (3.11.42–3.12.0 envelope additions): verified answers and refusals now carry the
